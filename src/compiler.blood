@@ -32,7 +32,12 @@ pub fn generate_all(opts: BuildOptions) -> Result<ApiSpec, str> needs { BuildFs 
             .Err(e) => return .Err(e.message)
         }
         let mod_path = path_to_module(rel_path)
-        let parsed = match (parse_file(rel_path, mod_path, cfg.rt_prefix, source)) {
+        let parse_ctx = ParseContext {
+            file_path: rel_path.clone()
+            module_path: mod_path
+            rt_prefix: cfg.rt_prefix.clone()
+        }
+        let parsed = match (parse_file(parse_ctx, source)) {
             .Ok(fns) => fns
             .Err(e) => return .Err(format_parse_error(e))
         }
@@ -124,7 +129,16 @@ pub fn build_all(opts: BuildOptions) -> Result<ApiSpec, str> needs { BuildFs, Bu
         let lib_path = std.path.join(opts.out_dir, "lib${pfx}.a")
         let rel_lib = std.path.relative(opts.project_dir, lib_path)
         let rel_hdr = std.path.relative(opts.project_dir, header_path)
-        let blood_args = blood_build_args(".", "staticlib", rel_lib, rel_hdr, pfx, opts.release, opts.triple)
+        let bspec = BloodBuildSpec {
+            project_dir: "."
+            emit_kind: "staticlib"
+            out_path: rel_lib
+            header_path: rel_hdr
+            rt_prefix: pfx.clone()
+            release: opts.release
+            triple: opts.triple.clone()
+        }
+        let blood_args = blood_build_args(bspec)
         let bres = BuildProc.run_cmd("blood", blood_args, opts.project_dir)
         if (!bres.ok) {
             return .Err("blood staticlib build failed:\n${bres.stderr}\n${bres.stdout}")
@@ -137,7 +151,14 @@ pub fn build_all(opts: BuildOptions) -> Result<ApiSpec, str> needs { BuildFs, Bu
         }
         let c_path = std.path.join(opts.out_dir, "napi_glue.c")
         let node_out = std.path.join(opts.out_dir, "${pfx}.node")
-        let cc_args = cc_link_args(node_inc, c_path, lib_path, node_out, host_os)
+        let cc_spec = CcLinkSpec {
+            node_inc: node_inc
+            c_path: c_path
+            static_lib: lib_path
+            out_node: node_out
+            target_os: host_os
+        }
+        let cc_args = cc_link_args(cc_spec)
         let cres = BuildProc.run_cmd("cc", cc_args, "")
         if (!cres.ok) {
             return .Err("C99 N-API link failed:\n${cres.stderr}\n${cres.stdout}")
@@ -153,7 +174,16 @@ pub fn build_all(opts: BuildOptions) -> Result<ApiSpec, str> needs { BuildFs, Bu
         let dylib_path = std.path.join(opts.out_dir, "lib${pfx}.${dylib_ext}")
         let rel_dylib = std.path.relative(opts.project_dir, dylib_path)
         let rel_hdr = std.path.relative(opts.project_dir, header_path)
-        let blood_args = blood_build_args(".", "cdylib", rel_dylib, rel_hdr, pfx, opts.release, opts.triple)
+        let bspec = BloodBuildSpec {
+            project_dir: "."
+            emit_kind: "cdylib"
+            out_path: rel_dylib
+            header_path: rel_hdr
+            rt_prefix: pfx.clone()
+            release: opts.release
+            triple: opts.triple.clone()
+        }
+        let blood_args = blood_build_args(bspec)
         let bres = BuildProc.run_cmd("blood", blood_args, opts.project_dir)
         if (!bres.ok) {
             return .Err("blood cdylib build failed:\n${bres.stderr}\n${bres.stdout}")
@@ -189,61 +219,74 @@ pub fn pack_npm_layout(spec: ApiSpec, out_dir: str) -> Result<(), str> needs { B
     .Ok(())
 }
 
-pub fn blood_build_args(
-    project_dir: str
-    emit_kind: str
-    out_path: str
-    header_path: str
-    rt_prefix: str
-    release: bool
-    triple: Option<str>
-) -> Vec<str> {
+pub struct BloodBuildSpec {
+    pub project_dir: str
+    pub emit_kind: str
+    pub out_path: str
+    pub header_path: str
+    pub rt_prefix: str
+    pub release: bool
+    pub triple: Option<str>
+}
+
+pub struct CcLinkSpec {
+    pub node_inc: str
+    pub c_path: str
+    pub static_lib: str
+    pub out_node: str
+    pub target_os: str
+}
+
+pub fn blood_build_args(spec: BloodBuildSpec) -> Vec<str> {
     let args: Vec<str> = [
         "build",
-        project_dir.clone(),
+        spec.project_dir.clone(),
         "--emit",
-        emit_kind.clone(),
+        spec.emit_kind.clone(),
         "--emit-header",
-        header_path.clone(),
+        spec.header_path.clone(),
         "--rt-prefix",
-        rt_prefix.clone(),
+        spec.rt_prefix.clone(),
         "-o",
-        out_path.clone(),
+        spec.out_path.clone(),
     ]
-    if (release) {
+    if (spec.release) {
         args.push("--release")
     }
-    if (triple is .Some(t)) {
+    if (spec.triple is .Some(t)) {
         args.push("--target")
         args.push(t.clone())
     }
     args
 }
 
-pub fn cc_link_args(node_inc: str, c_path: str, static_lib: str, out_node: str, target_os: str) -> Vec<str> {
-    if (target_os == "darwin") {
+pub fn cc_link_args(spec: CcLinkSpec) -> Vec<str> {
+    if (spec.target_os == "darwin") {
         [
             "-std=c99",
             "-O2",
             "-shared",
             "-undefined",
             "dynamic_lookup",
-            "-I$node_inc",
-            c_path.clone(),
-            static_lib.clone(),
+            "-I${spec.node_inc}",
+            spec.c_path.clone(),
+            spec.static_lib.clone(),
             "-o",
-            out_node.clone(),
+            spec.out_node.clone(),
         ]
-    } else if (target_os == "win32") {
+    } else if (spec.target_os == "win32") {
         [
             "-std=c99",
             "-O2",
             "-shared",
-            "-I$node_inc",
-            c_path.clone(),
-            static_lib.clone(),
+            "-I${spec.node_inc}",
+            spec.c_path.clone(),
+            spec.static_lib.clone(),
+            "-lws2_32",
+            "-luserenv",
+            "-lbcrypt",
             "-o",
-            out_node.clone(),
+            spec.out_node.clone(),
         ]
     } else {
         [
@@ -251,13 +294,13 @@ pub fn cc_link_args(node_inc: str, c_path: str, static_lib: str, out_node: str, 
             "-O2",
             "-fPIC",
             "-shared",
-            "-I$node_inc",
-            c_path.clone(),
-            static_lib.clone(),
+            "-I${spec.node_inc}",
+            spec.c_path.clone(),
+            spec.static_lib.clone(),
             "-pthread",
             "-lm",
             "-o",
-            out_node.clone(),
+            spec.out_node.clone(),
         ]
     }
 }

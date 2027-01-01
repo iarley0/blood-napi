@@ -11,12 +11,19 @@ pub fn format_parse_error(e: ParseError) -> str {
     "${e.file}:${e.line}: ${e.message}"
 }
 
+pub struct ParseContext {
+    pub file_path: str
+    pub module_path: str
+    pub rt_prefix: str
+}
+
 pub fn parse_file(
-    file_path: str
-    module_path: str
-    rt_prefix: str
+    ctx: ParseContext
     source: str
 ) -> Result<Vec<ExportFn>, ParseError> {
+    let file_path = ctx.file_path
+    let module_path = ctx.module_path
+    let rt_prefix = ctx.rt_prefix
     let lines = source.lines()
     let out: Vec<ExportFn> = []
     let pending_napi: bool = false

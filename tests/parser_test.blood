@@ -47,7 +47,7 @@ pub fn maybe_pos(x: i32) -> Option<i32> { .Some(x) }
 /// @napi
 pub fn checked_div(a: f64, b: f64) -> Result<f64, str> { .Ok(a / b) }
 """
-    let res = parse_file("src/lib.blood", "src.lib", "fast_hash", sample)
+    let res = parse_file(ParseContext { file_path: "src/lib.blood", module_path: "src.lib", rt_prefix: "fast_hash" }, sample)
     assert(res is .Ok(_))
     if (res is .Ok(fns)) {
         assert(fns.len() == 5)
@@ -66,7 +66,7 @@ test "parser rejects unsupported types with file and line" {
 /// @napi
 pub fn bad_fn(x: Map<str, str>) -> i32 { 0 }
 """
-    let res = parse_file("src/bad.blood", "src.bad", "bad", bad)
+    let res = parse_file(ParseContext { file_path: "src/bad.blood", module_path: "src.bad", rt_prefix: "bad" }, bad)
     assert(res is .Err(_))
     if (res is .Err(e)) {
         assert(e.file == "src/bad.blood")
@@ -84,7 +84,7 @@ pub fn add_numbers(
     a + b
 }
 """
-    let res = parse_file("src/lib.blood", "src.lib", "pkg", sample)
+    let res = parse_file(ParseContext { file_path: "src/lib.blood", module_path: "src.lib", rt_prefix: "pkg" }, sample)
     assert(res is .Ok(_))
     if (res is .Ok(fns)) {
         assert(fns.len() == 1)
@@ -95,11 +95,11 @@ pub fn add_numbers(
 
 test "parser rejects dangling @napi and non-str Result error types" {
     let dangling = "/// @napi\n"
-    assert(parse_file("src/d.blood", "src.d", "pkg", dangling) is .Err(_))
+    assert(parse_file(ParseContext { file_path: "src/d.blood", module_path: "src.d", rt_prefix: "pkg" }, dangling) is .Err(_))
 
     let bad_err = """
 /// @napi
 pub fn bad_res(x: i32) -> Result<i32, i32> { .Ok(x) }
 """
-    assert(parse_file("src/r.blood", "src.r", "pkg", bad_err) is .Err(_))
+    assert(parse_file(ParseContext { file_path: "src/r.blood", module_path: "src.r", rt_prefix: "pkg" }, bad_err) is .Err(_))
 }

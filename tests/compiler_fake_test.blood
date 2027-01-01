@@ -60,7 +60,15 @@ test "compiler builds both staticlib and cdylib using MemFs and FakeBuildProc" {
 }
 
 test "blood_build_args always passes --rt-prefix and --emit-header" {
-    let args = blood_build_args("proj", "staticlib", "dist/libdemo.a", "dist/demo.h", "demo", true, .Some("aarch64-apple-darwin"))
+    let args = blood_build_args(BloodBuildSpec {
+        project_dir: "proj"
+        emit_kind: "staticlib"
+        out_path: "dist/libdemo.a"
+        header_path: "dist/demo.h"
+        rt_prefix: "demo"
+        release: true
+        triple: .Some("aarch64-apple-darwin")
+    })
     let joined = std.text.join(args, " ")
     assert(joined.contains("--emit staticlib"))
     assert(joined.contains("--emit-header dist/demo.h"))

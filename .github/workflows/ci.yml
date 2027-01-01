@@ -38,3 +38,7 @@ jobs:
         run: |
           ./target/blood-napi build --path examples/fast-hash --target both
           ./target/blood-napi test --path examples/fast-hash
+
+      - name: Typecheck generated index.d.ts
+        run: |
+          npx --yes -p typescript tsc --noEmit --skipLibCheck --target ES2022 --moduleResolution bundler examples/fast-hash/dist/index.d.ts
