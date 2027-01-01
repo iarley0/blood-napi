@@ -21,10 +21,14 @@ jobs:
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
 
       - name: Install Blood toolchain
+        env:
+          BLOOD_VERSION: "0.0.30"
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" | sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Check, lint, test, and build blood-napi
@@ -41,4 +45,4 @@ jobs:
 
       - name: Typecheck generated index.d.ts
         run: |
-          npx --yes -p typescript tsc --noEmit --skipLibCheck --target ES2022 --moduleResolution bundler examples/fast-hash/dist/index.d.ts
+          npx --yes -p typescript@5.9.3 tsc --noEmit --skipLibCheck --target ES2022 --moduleResolution bundler examples/fast-hash/dist/index.d.ts

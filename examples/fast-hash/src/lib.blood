@@ -81,3 +81,23 @@ pub fn trigger_trap(idx: u32) -> i32 {
     let arr: Vec<i32> = [10, 20, 30]
     arr[idx.to_u64()]
 }
+
+/// Echoes Option<str> to verify Some(str) and None handling.
+/// @napi
+pub fn maybe_greet(name: str) -> Option<str> {
+    if (name.is_empty()) {
+        .None
+    } else {
+        .Some("Hi, $name!")
+    }
+}
+
+/// Echoes Result<str, str> to verify Ok(str) and Err(str) handling.
+/// @napi
+pub fn require_non_empty(text: str) -> Result<str, str> {
+    if (text.is_empty()) {
+        .Err("input must not be empty")
+    } else {
+        .Ok(text.clone())
+    }
+}

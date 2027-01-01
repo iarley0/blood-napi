@@ -42,9 +42,15 @@ pub fn generate_blood_bridge(spec: ApiSpec) -> str {
     out.push("}\n\n")
 
     out.push("fn ${pfx}_store_bytes(move bytes: Vec<u8>) -> u64 {\n")
+    out.push("    if (bytes.is_empty()) {\n")
+    out.push("        return 0\n")
+    out.push("    }\n")
     out.push("    match (std.hot.try_box_new<Vec<u8>>(move bytes)) {\n")
     out.push("        .Ok(h) => h\n")
-    out.push("        .Err(_) => 0\n")
+    out.push("        .Err(_) => {\n")
+    out.push("            assert(false)\n")
+    out.push("            0\n")
+    out.push("        }\n")
     out.push("    }\n")
     out.push("}\n\n")
 
@@ -116,10 +122,15 @@ fn generate_fn_wrapper(pfx: str, f: ExportFn) -> str {
                 out.push("    let _arg_${p.name} = std.text.from_utf8_slice(${p.name}) catch {\n")
                 out.push("        std.Malformed { .. } => {\n")
                 match (f.ret) {
-                    .Result(_) => out.push("            out_err = ${pfx}_store_str(\"invalid UTF-8 in parameter '${p.name}'\")\n")
-                    _ => ()
+                    .Result(_) => {
+                        out.push("            out_err = ${pfx}_store_str(\"invalid UTF-8 in parameter '${p.name}'\")\n")
+                        out.push("            return ${zero_val(f.ret)}\n")
+                    }
+                    _ => {
+                        out.push("            assert(false)\n")
+                        out.push("            return ${zero_val(f.ret)}\n")
+                    }
                 }
-                out.push("            return ${zero_val(f.ret)}\n")
                 out.push("        }\n")
                 out.push("    }\n")
                 call_args.push("_arg_${p.name}")

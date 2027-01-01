@@ -25,11 +25,17 @@ pub fn generate_c_napi(spec: ApiSpec) -> str {
     out.push("    return false;\n")
     out.push("}\n\n")
 
+    // Env cleanup hook: deregister this Node/Worker thread from the Blood runtime.
+    out.push("static void on_blood_env_cleanup(void *arg) {\n")
+    out.push("    (void)arg;\n")
+    out.push("    ${pfx}_thread_leave();\n")
+    out.push("}\n\n")
+
     // Helper: extract owned byte handle into a JS UTF-8 string and immediately free it.
     out.push("static napi_value take_blood_string(napi_env env, uint64_t handle) {\n")
     out.push("    if (handle == 0) {\n")
     out.push("        napi_value empty;\n")
-    out.push("        napi_create_string_utf8(env, \"\", 0, &empty);\n")
+    out.push("        if (napi_create_string_utf8(env, \"\", 0, &empty) != napi_ok) return NULL;\n")
     out.push("        return empty;\n")
     out.push("    }\n")
     out.push("    uint64_t len = ${pfx}_bytes_len(handle);\n")
@@ -43,16 +49,21 @@ pub fn generate_c_napi(spec: ApiSpec) -> str {
     out.push("        napi_throw_error(env, \"ENOMEM\", \"failed to allocate string buffer\");\n")
     out.push("        return NULL;\n")
     out.push("    }\n")
+    out.push("    bool trapped = false;\n")
     out.push("    if (len > 0) {\n")
     out.push("        ${pfx}_bytes_copy(handle, (uint8_t *)buf, (size_t)len);\n")
+    out.push("        trapped = check_blood_trap(env);\n")
     out.push("    }\n")
     out.push("    ${pfx}_free_bytes(handle);\n")
-    out.push("    if (check_blood_trap(env)) {\n")
+    out.push("    if (trapped) {\n")
     out.push("        free(buf);\n")
     out.push("        return NULL;\n")
     out.push("    }\n")
     out.push("    napi_value out;\n")
-    out.push("    napi_create_string_utf8(env, buf, (size_t)len, &out);\n")
+    out.push("    if (napi_create_string_utf8(env, buf, (size_t)len, &out) != napi_ok) {\n")
+    out.push("        free(buf);\n")
+    out.push("        return NULL;\n")
+    out.push("    }\n")
     out.push("    free(buf);\n")
     out.push("    return out;\n")
     out.push("}\n\n")
@@ -61,7 +72,7 @@ pub fn generate_c_napi(spec: ApiSpec) -> str {
     out.push("static napi_value take_blood_buffer(napi_env env, uint64_t handle) {\n")
     out.push("    if (handle == 0) {\n")
     out.push("        napi_value empty;\n")
-    out.push("        napi_create_buffer(env, 0, NULL, &empty);\n")
+    out.push("        if (napi_create_buffer(env, 0, NULL, &empty) != napi_ok) return NULL;\n")
     out.push("        return empty;\n")
     out.push("    }\n")
     out.push("    uint64_t len = ${pfx}_bytes_len(handle);\n")
@@ -76,11 +87,13 @@ pub fn generate_c_napi(spec: ApiSpec) -> str {
     out.push("        napi_throw_error(env, \"ENOMEM\", \"failed to create Buffer\");\n")
     out.push("        return NULL;\n")
     out.push("    }\n")
+    out.push("    bool trapped = false;\n")
     out.push("    if (len > 0 && data != NULL) {\n")
     out.push("        ${pfx}_bytes_copy(handle, (uint8_t *)data, (size_t)len);\n")
+    out.push("        trapped = check_blood_trap(env);\n")
     out.push("    }\n")
     out.push("    ${pfx}_free_bytes(handle);\n")
-    out.push("    if (check_blood_trap(env)) {\n")
+    out.push("    if (trapped) {\n")
     out.push("        return NULL;\n")
     out.push("    }\n")
     out.push("    return out;\n")
@@ -97,18 +110,25 @@ pub fn generate_c_napi(spec: ApiSpec) -> str {
     out.push("        ${pfx}_free_bytes(err_handle);\n")
     out.push("        return;\n")
     out.push("    }\n")
+    out.push("    if (len >= (uint64_t)SIZE_MAX) {\n")
+    out.push("        ${pfx}_free_bytes(err_handle);\n")
+    out.push("        napi_throw_error(env, \"ENOMEM\", \"error message exceeds SIZE_MAX\");\n")
+    out.push("        return;\n")
+    out.push("    }\n")
     out.push("    char *buf = (char *)malloc((size_t)len + 1);\n")
     out.push("    if (!buf) {\n")
     out.push("        ${pfx}_free_bytes(err_handle);\n")
     out.push("        napi_throw_error(env, \"BLOOD_ERR\", \"Blood function returned Err\");\n")
     out.push("        return;\n")
     out.push("    }\n")
+    out.push("    bool trapped = false;\n")
     out.push("    if (len > 0) {\n")
     out.push("        ${pfx}_bytes_copy(err_handle, (uint8_t *)buf, (size_t)len);\n")
+    out.push("        trapped = check_blood_trap(env);\n")
     out.push("    }\n")
     out.push("    buf[len] = '\\0';\n")
     out.push("    ${pfx}_free_bytes(err_handle);\n")
-    out.push("    if (check_blood_trap(env)) {\n")
+    out.push("    if (trapped) {\n")
     out.push("        free(buf);\n")
     out.push("        return;\n")
     out.push("    }\n")
@@ -155,6 +175,7 @@ pub fn generate_c_napi(spec: ApiSpec) -> str {
     // Module initialization
     out.push("NAPI_MODULE_INIT() {\n")
     out.push("    ${pfx}_thread_enter();\n")
+    out.push("    napi_add_env_cleanup_hook(env, on_blood_env_cleanup, NULL);\n")
     for f in spec.functions {
         out.push("    {\n")
         out.push("        napi_value fn;\n")
@@ -165,6 +186,14 @@ pub fn generate_c_napi(spec: ApiSpec) -> str {
     out.push("    return exports;\n")
     out.push("}\n")
     out
+}
+
+fn emit_free_cleanups(cleanups: Vec<str>) -> str {
+    let s = ""
+    for c in cleanups {
+        s.push("free($c); ")
+    }
+    s
 }
 
 fn generate_napi_wrapper(pfx: str, f: ExportFn) -> str {
@@ -185,71 +214,48 @@ fn generate_napi_wrapper(pfx: str, f: ExportFn) -> str {
     let call_args: Vec<str> = []
     for i in 0..argc {
         let p = f.params[i]
+        let cleanup_stmts = emit_free_cleanups(str_cleanups)
         match (p.ty) {
             .I32 => {
                 out.push("    int32_t arg_${p.name} = 0;\n")
-                out.push("    if (napi_get_value_int32(env, args[$i], &arg_${p.name}) != napi_ok) { napi_throw_type_error(env, NULL, \"expected number for '${p.name}'\"); return NULL; }\n")
+                out.push("    if (napi_get_value_int32(env, args[$i], &arg_${p.name}) != napi_ok) { ${cleanup_stmts}napi_throw_type_error(env, NULL, \"expected number for '${p.name}'\"); return NULL; }\n")
                 call_args.push("arg_${p.name}")
             }
             .U32 => {
                 out.push("    uint32_t arg_${p.name} = 0;\n")
-                out.push("    if (napi_get_value_uint32(env, args[$i], &arg_${p.name}) != napi_ok) { napi_throw_type_error(env, NULL, \"expected number for '${p.name}'\"); return NULL; }\n")
+                out.push("    if (napi_get_value_uint32(env, args[$i], &arg_${p.name}) != napi_ok) { ${cleanup_stmts}napi_throw_type_error(env, NULL, \"expected number for '${p.name}'\"); return NULL; }\n")
                 call_args.push("arg_${p.name}")
             }
             .I64 => {
                 out.push("    int64_t arg_${p.name} = 0;\n")
                 out.push("    bool lossless_${p.name} = false;\n")
-                out.push("    if (napi_get_value_bigint_int64(env, args[$i], &arg_${p.name}, &lossless_${p.name}) != napi_ok) { ")
-                for c in str_cleanups {
-                    out.push("free($c); ")
-                }
-                out.push("napi_throw_type_error(env, NULL, \"expected bigint for '${p.name}'\"); return NULL; }\n")
-                out.push("    if (!lossless_${p.name}) { ")
-                for c in str_cleanups {
-                    out.push("free($c); ")
-                }
-                out.push("napi_throw_range_error(env, NULL, \"bigint out of i64 range for '${p.name}'\"); return NULL; }\n")
+                out.push("    if (napi_get_value_bigint_int64(env, args[$i], &arg_${p.name}, &lossless_${p.name}) != napi_ok) { ${cleanup_stmts}napi_throw_type_error(env, NULL, \"expected bigint for '${p.name}'\"); return NULL; }\n")
+                out.push("    if (!lossless_${p.name}) { ${cleanup_stmts}napi_throw_range_error(env, NULL, \"bigint out of i64 range for '${p.name}'\"); return NULL; }\n")
                 call_args.push("arg_${p.name}")
             }
             .U64 => {
                 out.push("    uint64_t arg_${p.name} = 0;\n")
                 out.push("    bool lossless_${p.name} = false;\n")
-                out.push("    if (napi_get_value_bigint_uint64(env, args[$i], &arg_${p.name}, &lossless_${p.name}) != napi_ok) { ")
-                for c in str_cleanups {
-                    out.push("free($c); ")
-                }
-                out.push("napi_throw_type_error(env, NULL, \"expected bigint for '${p.name}'\"); return NULL; }\n")
-                out.push("    if (!lossless_${p.name}) { ")
-                for c in str_cleanups {
-                    out.push("free($c); ")
-                }
-                out.push("napi_throw_range_error(env, NULL, \"bigint out of u64 range for '${p.name}'\"); return NULL; }\n")
+                out.push("    if (napi_get_value_bigint_uint64(env, args[$i], &arg_${p.name}, &lossless_${p.name}) != napi_ok) { ${cleanup_stmts}napi_throw_type_error(env, NULL, \"expected bigint for '${p.name}'\"); return NULL; }\n")
+                out.push("    if (!lossless_${p.name}) { ${cleanup_stmts}napi_throw_range_error(env, NULL, \"bigint out of u64 range for '${p.name}'\"); return NULL; }\n")
                 call_args.push("arg_${p.name}")
             }
             .F64 => {
                 out.push("    double arg_${p.name} = 0.0;\n")
-                out.push("    if (napi_get_value_double(env, args[$i], &arg_${p.name}) != napi_ok) { napi_throw_type_error(env, NULL, \"expected number for '${p.name}'\"); return NULL; }\n")
+                out.push("    if (napi_get_value_double(env, args[$i], &arg_${p.name}) != napi_ok) { ${cleanup_stmts}napi_throw_type_error(env, NULL, \"expected number for '${p.name}'\"); return NULL; }\n")
                 call_args.push("arg_${p.name}")
             }
             .Bool => {
                 out.push("    bool arg_${p.name} = false;\n")
-                out.push("    if (napi_get_value_bool(env, args[$i], &arg_${p.name}) != napi_ok) { napi_throw_type_error(env, NULL, \"expected boolean for '${p.name}'\"); return NULL; }\n")
+                out.push("    if (napi_get_value_bool(env, args[$i], &arg_${p.name}) != napi_ok) { ${cleanup_stmts}napi_throw_type_error(env, NULL, \"expected boolean for '${p.name}'\"); return NULL; }\n")
                 call_args.push("arg_${p.name}")
             }
             .Str => {
                 out.push("    size_t len_${p.name} = 0;\n")
-                out.push("    if (napi_get_value_string_utf8(env, args[$i], NULL, 0, &len_${p.name}) != napi_ok) { napi_throw_type_error(env, NULL, \"expected string for '${p.name}'\"); ")
-                for c in str_cleanups {
-                    out.push("free($c); ")
-                }
-                out.push("return NULL; }\n")
+                out.push("    if (napi_get_value_string_utf8(env, args[$i], NULL, 0, &len_${p.name}) != napi_ok) { ${cleanup_stmts}napi_throw_type_error(env, NULL, \"expected string for '${p.name}'\"); return NULL; }\n")
                 out.push("    char *str_${p.name} = (char *)malloc(len_${p.name} + 1);\n")
-                out.push("    if (!str_${p.name}) { ")
-                for c in str_cleanups {
-                    out.push("free($c); ")
-                }
-                out.push("napi_throw_error(env, \"ENOMEM\", \"malloc failed\"); return NULL; }\n")
-                out.push("    napi_get_value_string_utf8(env, args[$i], str_${p.name}, len_${p.name} + 1, &len_${p.name});\n")
+                out.push("    if (!str_${p.name}) { ${cleanup_stmts}napi_throw_error(env, \"ENOMEM\", \"malloc failed\"); return NULL; }\n")
+                out.push("    if (napi_get_value_string_utf8(env, args[$i], str_${p.name}, len_${p.name} + 1, &len_${p.name}) != napi_ok) { free(str_${p.name}); ${cleanup_stmts}napi_throw_error(env, \"BLOOD_NAPI\", \"failed to read UTF-8 string '${p.name}'\"); return NULL; }\n")
                 str_cleanups.push("str_${p.name}")
                 call_args.push("(const uint8_t *)str_${p.name}")
                 call_args.push("len_${p.name}")
@@ -257,11 +263,7 @@ fn generate_napi_wrapper(pfx: str, f: ExportFn) -> str {
             .Bytes => {
                 out.push("    const uint8_t *ptr_${p.name} = NULL;\n")
                 out.push("    size_t len_${p.name} = 0;\n")
-                out.push("    if (!get_bytes_arg(env, args[$i], &ptr_${p.name}, &len_${p.name})) { ")
-                for c in str_cleanups {
-                    out.push("free($c); ")
-                }
-                out.push("return NULL; }\n")
+                out.push("    if (!get_bytes_arg(env, args[$i], &ptr_${p.name}, &len_${p.name})) { ${cleanup_stmts}return NULL; }\n")
                 call_args.push("ptr_${p.name}")
                 call_args.push("len_${p.name}")
             }
@@ -330,11 +332,21 @@ fn generate_napi_wrapper(pfx: str, f: ExportFn) -> str {
         .Str => out.push("    return take_blood_string(env, ret);\n")
         .Bytes => out.push("    return take_blood_buffer(env, ret);\n")
         .Option(sc) => {
-            out.push("    if (out_tag == 0) { napi_value n; napi_get_null(env, &n); return n; }\n")
+            if (scalar_is_bytes_like(sc)) {
+                out.push("    if (out_tag == 0) { if (ret != 0) { ${pfx}_free_bytes(ret); } napi_value n; napi_get_null(env, &n); return n; }\n")
+            } else {
+                out.push("    if (out_tag == 0) { napi_value n; napi_get_null(env, &n); return n; }\n")
+            }
             out.push(emit_napi_return_scalar(sc, "ret"))
         }
         .Result(sc) => {
-            out.push("    if (out_tag == 0) { throw_blood_err(env, out_err); return NULL; }\n")
+            if (scalar_is_bytes_like(sc)) {
+                out.push("    if (out_tag == 0) { if (ret != 0) { ${pfx}_free_bytes(ret); } throw_blood_err(env, out_err); return NULL; }\n")
+                out.push("    if (out_err != 0) { ${pfx}_free_bytes(out_err); }\n")
+            } else {
+                out.push("    if (out_tag == 0) { throw_blood_err(env, out_err); return NULL; }\n")
+                out.push("    if (out_err != 0) { ${pfx}_free_bytes(out_err); }\n")
+            }
             out.push(emit_napi_return_scalar(sc, "ret"))
         }
     }
