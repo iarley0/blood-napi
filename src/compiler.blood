@@ -1,0 +1,347 @@
+// Build orchestrator for blood-napi.
+// Coordinates source scanning, code generation, `blood build`, and C99 linking.
+
+pub struct BuildOptions {
+    pub project_dir: str
+    pub out_dir: str
+    pub target_mode: TargetMode
+    pub release: bool
+    pub triple: Option<str>
+    pub rt_prefix_override: Option<str>
+}
+
+pub fn generate_all(opts: BuildOptions) -> Result<ApiSpec, str> needs { BuildFs } {
+    let manifest_path = std.path.join(opts.project_dir, "package.blood")
+    let manifest = match (BuildFs.read_text(manifest_path)) {
+        .Ok(s) => s
+        .Err(e) => return .Err(e.message)
+    }
+    let cfg = parse_package_blood(manifest, opts.rt_prefix_override) ?
+
+    let src_dir = std.path.join(opts.project_dir, "src")
+    let files = collect_blood_files(src_dir, opts.project_dir) ?
+
+    let all_fns: Vec<ExportFn> = []
+    for rel_path in files {
+        if (rel_path.ends_with("napi_bridge.blood")) {
+            continue
+        }
+        let full_path = std.path.join(opts.project_dir, rel_path)
+        let source = match (BuildFs.read_text(full_path)) {
+            .Ok(s) => s
+            .Err(e) => return .Err(e.message)
+        }
+        let mod_path = path_to_module(rel_path)
+        let parsed = match (parse_file(rel_path, mod_path, cfg.rt_prefix, source)) {
+            .Ok(fns) => fns
+            .Err(e) => return .Err(format_parse_error(e))
+        }
+        for f in parsed {
+            let params_copy: Vec<Param> = []
+            for p in f.params {
+                params_copy.push(Param { name: p.name.clone(), ty: p.ty, is_slice: p.is_slice })
+            }
+            all_fns.push(ExportFn {
+                blood_name: f.blood_name.clone()
+                js_name: f.js_name.clone()
+                c_name: f.c_name.clone()
+                module_path: f.module_path.clone()
+                params: move params_copy
+                ret: f.ret
+                fails_str: f.fails_str
+                err_is_str: f.err_is_str
+                doc: f.doc.clone()
+                line: f.line
+            })
+        }
+    }
+
+    let spec = ApiSpec {
+        pkg_name: cfg.name
+        pkg_version: cfg.version
+        rt_prefix: cfg.rt_prefix
+        target_mode: opts.target_mode
+        functions: move all_fns
+    }
+    validate_spec(spec) ?
+
+    // Ensure output directories exist.
+    match (BuildFs.make_dir_all(opts.out_dir)) {
+        .Ok(_) => ()
+        .Err(e) => return .Err(e.message)
+    }
+    let bridge_dir = if (BuildFs.exists(src_dir)) { src_dir } else { opts.project_dir.clone() }
+    let bridge_path = std.path.join(bridge_dir, "napi_bridge.blood")
+
+    // Always emit the Blood C-ABI bridge into the target package.
+    let bridge_src = generate_blood_bridge(spec)
+    match (BuildFs.write_text(bridge_path, bridge_src)) {
+        .Ok(_) => ()
+        .Err(e) => return .Err(e.message)
+    }
+
+    if (target_includes_napi(opts.target_mode)) {
+        let c_src = generate_c_napi(spec)
+        let c_path = std.path.join(opts.out_dir, "napi_glue.c")
+        match (BuildFs.write_text(c_path, c_src)) {
+            .Ok(_) => ()
+            .Err(e) => return .Err(e.message)
+        }
+        let dts = generate_dts(spec)
+        match (BuildFs.write_text(std.path.join(opts.out_dir, "index.d.ts"), dts)) {
+            .Ok(_) => ()
+            .Err(e) => return .Err(e.message)
+        }
+        let cjs = generate_cjs_loader(spec)
+        match (BuildFs.write_text(std.path.join(opts.out_dir, "index.js"), cjs)) {
+            .Ok(_) => ()
+            .Err(e) => return .Err(e.message)
+        }
+        let esm = generate_esm_loader(spec)
+        match (BuildFs.write_text(std.path.join(opts.out_dir, "index.mjs"), esm)) {
+            .Ok(_) => ()
+            .Err(e) => return .Err(e.message)
+        }
+    }
+
+    if (target_includes_bun(opts.target_mode)) {
+        let bun_ts = generate_bun_ffi(spec)
+        match (BuildFs.write_text(std.path.join(opts.out_dir, "bun.ts"), bun_ts)) {
+            .Ok(_) => ()
+            .Err(e) => return .Err(e.message)
+        }
+    }
+
+    .Ok(move spec)
+}
+
+pub fn build_all(opts: BuildOptions) -> Result<ApiSpec, str> needs { BuildFs, BuildProc } {
+    let spec = generate_all(opts) ?
+    let pfx = spec.rt_prefix
+    let header_path = std.path.join(opts.out_dir, "${pfx}.h")
+
+    if (target_includes_napi(opts.target_mode)) {
+        let lib_path = std.path.join(opts.out_dir, "lib${pfx}.a")
+        let rel_lib = std.path.relative(opts.project_dir, lib_path)
+        let rel_hdr = std.path.relative(opts.project_dir, header_path)
+        let blood_args = blood_build_args(".", "staticlib", rel_lib, rel_hdr, pfx, opts.release, opts.triple)
+        let bres = BuildProc.run_cmd("blood", blood_args, opts.project_dir)
+        if (!bres.ok) {
+            return .Err("blood staticlib build failed:\n${bres.stderr}\n${bres.stdout}")
+        }
+
+        let node_inc = find_node_include_dir("") ?
+        let host_os = match (opts.triple) {
+            .Some(t) => detect_os_from_triple(t)
+            .None => detect_host_os()
+        }
+        let c_path = std.path.join(opts.out_dir, "napi_glue.c")
+        let node_out = std.path.join(opts.out_dir, "${pfx}.node")
+        let cc_args = cc_link_args(node_inc, c_path, lib_path, node_out, host_os)
+        let cres = BuildProc.run_cmd("cc", cc_args, "")
+        if (!cres.ok) {
+            return .Err("C99 N-API link failed:\n${cres.stderr}\n${cres.stdout}")
+        }
+    }
+
+    if (target_includes_bun(opts.target_mode)) {
+        let target_os = match (opts.triple) {
+            .Some(t) => detect_os_from_triple(t)
+            .None => detect_host_os()
+        }
+        let dylib_ext = detect_dylib_ext(target_os)
+        let dylib_path = std.path.join(opts.out_dir, "lib${pfx}.${dylib_ext}")
+        let rel_dylib = std.path.relative(opts.project_dir, dylib_path)
+        let rel_hdr = std.path.relative(opts.project_dir, header_path)
+        let blood_args = blood_build_args(".", "cdylib", rel_dylib, rel_hdr, pfx, opts.release, opts.triple)
+        let bres = BuildProc.run_cmd("blood", blood_args, opts.project_dir)
+        if (!bres.ok) {
+            return .Err("blood cdylib build failed:\n${bres.stderr}\n${bres.stdout}")
+        }
+    }
+
+    .Ok(move spec)
+}
+
+pub fn pack_npm_layout(spec: ApiSpec, out_dir: str) -> Result<(), str> needs { BuildFs } {
+    let npm_dir = std.path.join(out_dir, "npm")
+    match (BuildFs.make_dir_all(npm_dir)) {
+        .Ok(_) => ()
+        .Err(e) => return .Err(e.message)
+    }
+    let root_json = generate_root_package_json(spec)
+    match (BuildFs.write_text(std.path.join(out_dir, "package.json"), root_json)) {
+        .Ok(_) => ()
+        .Err(e) => return .Err(e.message)
+    }
+    for p in default_platforms() {
+        let p_dir = std.path.join(npm_dir, p.npm_suffix)
+        match (BuildFs.make_dir_all(p_dir)) {
+            .Ok(_) => ()
+            .Err(e) => return .Err(e.message)
+        }
+        let p_json = generate_platform_package_json(spec, p)
+        match (BuildFs.write_text(std.path.join(p_dir, "package.json"), p_json)) {
+            .Ok(_) => ()
+            .Err(e) => return .Err(e.message)
+        }
+    }
+    .Ok(())
+}
+
+pub fn blood_build_args(
+    project_dir: str
+    emit_kind: str
+    out_path: str
+    header_path: str
+    rt_prefix: str
+    release: bool
+    triple: Option<str>
+) -> Vec<str> {
+    let args: Vec<str> = [
+        "build",
+        project_dir.clone(),
+        "--emit",
+        emit_kind.clone(),
+        "--emit-header",
+        header_path.clone(),
+        "--rt-prefix",
+        rt_prefix.clone(),
+        "-o",
+        out_path.clone(),
+    ]
+    if (release) {
+        args.push("--release")
+    }
+    if (triple is .Some(t)) {
+        args.push("--target")
+        args.push(t.clone())
+    }
+    args
+}
+
+pub fn cc_link_args(node_inc: str, c_path: str, static_lib: str, out_node: str, target_os: str) -> Vec<str> {
+    if (target_os == "darwin") {
+        [
+            "-std=c99",
+            "-O2",
+            "-shared",
+            "-undefined",
+            "dynamic_lookup",
+            "-I$node_inc",
+            c_path.clone(),
+            static_lib.clone(),
+            "-o",
+            out_node.clone(),
+        ]
+    } else if (target_os == "win32") {
+        [
+            "-std=c99",
+            "-O2",
+            "-shared",
+            "-I$node_inc",
+            c_path.clone(),
+            static_lib.clone(),
+            "-o",
+            out_node.clone(),
+        ]
+    } else {
+        [
+            "-std=c99",
+            "-O2",
+            "-fPIC",
+            "-shared",
+            "-I$node_inc",
+            c_path.clone(),
+            static_lib.clone(),
+            "-pthread",
+            "-lm",
+            "-o",
+            out_node.clone(),
+        ]
+    }
+}
+
+fn find_node_include_dir(cwd: str) -> Result<str, str> needs { BuildProc } {
+    let args: Vec<str> = ["-p", "require('node:path').join(require('node:path').dirname(process.execPath), '..', 'include', 'node')"]
+    let res = BuildProc.run_cmd("node", args, cwd)
+    if (!res.ok) {
+        return .Err("failed to locate Node.js N-API headers via `node`: ${res.stderr}")
+    }
+    let dir = res.stdout.trim()
+    if (dir.is_empty()) {
+        return .Err("Node.js returned empty include directory")
+    }
+    .Ok(dir.clone())
+}
+
+fn detect_host_os() -> str needs { BuildProc } {
+    let res = BuildProc.run_cmd("node", ["-p", "process.platform"], "")
+    if (res.ok) {
+        let p = res.stdout.trim()
+        if (p == "darwin" || p == "win32" || p == "linux") {
+            return p.clone()
+        }
+    }
+    "linux"
+}
+
+fn detect_os_from_triple(triple: str) -> str {
+    if (triple.contains("darwin") || triple.contains("apple") || triple.contains("macos")) {
+        "darwin"
+    } else if (triple.contains("windows") || triple.contains("msvc")) {
+        "win32"
+    } else {
+        "linux"
+    }
+}
+
+fn detect_dylib_ext(target_os: str) -> str {
+    if (target_os == "darwin") {
+        "dylib"
+    } else if (target_os == "win32") {
+        "dll"
+    } else {
+        "so"
+    }
+}
+
+fn collect_blood_files_recursive(abs_dir: str, rel_prefix: str, mut out: Vec<str>) -> Result<(), str> needs { BuildFs } {
+    let entries = match (BuildFs.list_files(abs_dir)) {
+        .Ok(e) => e
+        .Err(err) => return .Err(err.message)
+    }
+    for name in entries {
+        let child_abs = std.path.join(abs_dir, name)
+        let child_rel = if (rel_prefix.is_empty()) {
+            name.clone()
+        } else {
+            "$rel_prefix/$name"
+        }
+        if (BuildFs.is_dir(child_abs)) {
+            collect_blood_files_recursive(child_abs, child_rel, mut out) ?
+        } else if (name.ends_with(".blood") && name != "package.blood" && name != "napi_bridge.blood") {
+            out.push(child_rel)
+        }
+    }
+    .Ok(())
+}
+
+fn collect_blood_files(src_dir: str, project_dir: str) -> Result<Vec<str>, str> needs { BuildFs } {
+    let out: Vec<str> = []
+    if (BuildFs.exists(src_dir)) {
+        collect_blood_files_recursive(src_dir, "src", mut out) ?
+    } else {
+        collect_blood_files_recursive(project_dir, "", mut out) ?
+    }
+    .Ok(move out)
+}
+
+fn path_to_module(rel_path: str) -> str {
+    let no_ext = if (rel_path.ends_with(".blood")) {
+        rel_path[0..(rel_path.len() - 6)].clone()
+    } else {
+        rel_path.clone()
+    }
+    no_ext.replace("/", ".")
+}

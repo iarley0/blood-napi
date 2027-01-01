@@ -1,0 +1,216 @@
+// CLI subcommand parser and dispatcher for blood-napi.
+
+pub fn usage_text() -> str {
+    """
+blood-napi 0.1.0 — Native Node-API (.node) and bun:ffi bindings for Blood
+
+USAGE:
+  blood-napi init <name> [--target napi|bun-ffi|both]
+  blood-napi gen [--path <dir>] [--target napi|bun-ffi|both] [--out <dir>]
+  blood-napi build [--path <dir>] [--target napi|bun-ffi|both] [--release] [--triple <target>] [--rt-prefix <pfx>] [--out <dir>]
+  blood-napi pack [--path <dir>] [--out <dir>] [--rt-prefix <pfx>]
+  blood-napi test [--path <dir>]
+"""
+}
+
+pub fn run_cli(args: Vec<str>) -> u8 needs { BuildFs, BuildProc, std.sys.Stdio } {
+    if (args.is_empty()) {
+        std.sys.Stdio.eprintln(usage_text())
+        return 1
+    }
+    let cmd = args[0]
+    match (cmd) {
+        "help" | "-h" | "--help" => {
+            std.sys.Stdio.write_out(usage_text()) catch { std.sys.IoError { .. } => return 1 }
+            0
+        }
+        "version" | "-v" | "--version" => {
+            std.sys.Stdio.write_out("blood-napi 0.1.0\n") catch { std.sys.IoError { .. } => return 1 }
+            0
+        }
+        "init" => cmd_init(args)
+        "gen" => cmd_gen(args)
+        "build" => cmd_build(args)
+        "pack" => cmd_pack(args)
+        "test" => cmd_test(args)
+        _ => {
+            std.sys.Stdio.eprintln("error: unknown subcommand '$cmd'\n")
+            std.sys.Stdio.eprintln(usage_text())
+            1
+        }
+    }
+}
+
+fn flag_value(args: Vec<str>, flag: str) -> Option<str> {
+    let i: u64 = 1
+    while (i + 1 < args.len()) {
+        if (args[i] == flag) {
+            return .Some(args[i + 1].clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+fn has_flag(args: Vec<str>, flag: str) -> bool {
+    for i in 1..args.len() {
+        if (args[i] == flag) {
+            return true
+        }
+    }
+    false
+}
+
+fn parse_opts(args: Vec<str>) -> Result<BuildOptions, str> {
+    let project_dir = flag_value(args, "--path") ?? "."
+    let out_dir = flag_value(args, "--out") ?? std.path.join(project_dir, "dist")
+    let target_str = flag_value(args, "--target") ?? "both"
+    let target_mode = target_mode_parse(target_str) ?
+    let release = has_flag(args, "--release")
+    let triple = flag_value(args, "--triple")
+    let rt_prefix_override = flag_value(args, "--rt-prefix")
+    .Ok(BuildOptions {
+        project_dir: project_dir
+        out_dir: out_dir
+        target_mode: target_mode
+        release: release
+        triple: triple
+        rt_prefix_override: rt_prefix_override
+    })
+}
+
+fn cmd_init(args: Vec<str>) -> u8 needs { BuildFs, std.sys.Stdio } {
+    if (args.len() < 2) {
+        std.sys.Stdio.eprintln("error: blood-napi init <name> [--target napi|bun-ffi|both]")
+        return 1
+    }
+    let name = args[1]
+    let target_str = flag_value(args, "--target") ?? "both"
+    let target_mode = match (target_mode_parse(target_str)) {
+        .Ok(m) => m
+        .Err(msg) => { std.sys.Stdio.eprintln("error: $msg"); return 1 }
+    }
+    let pfx = sanitize_rt_prefix(name)
+    let src_dir = std.path.join(name, "src")
+    match (BuildFs.make_dir_all(src_dir)) {
+        .Ok(_) => ()
+        .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+    }
+
+    let manifest = "Package {\n    name: \"$pfx\"\n    version: \"0.1.0\"\n    entry: \"src.lib\"\n    ffi: Ffi {\n        symbols: [\"${pfx}_*\"]\n    }\n}\n"
+    match (BuildFs.write_text(std.path.join(name, "package.blood"), manifest)) {
+        .Ok(_) => ()
+        .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+    }
+
+    let lib = "/// Adds two 32-bit integers.\n/// @napi\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n/// Returns a UTF-8 greeting.\n/// @napi\npub fn greet(name: str) -> str {\n    \"Hello, $name!\"\n}\n"
+    match (BuildFs.write_text(std.path.join(src_dir, "lib.blood"), lib)) {
+        .Ok(_) => ()
+        .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+    }
+
+    if (target_includes_napi(target_mode)) {
+        let test_js = "import assert from 'node:assert/strict';\nimport native from './dist/index.js';\n\nassert.equal(native.add(2, 3), 5);\nassert.equal(native.greet('Blood'), 'Hello, Blood!');\nconsole.log('ok: smoke test passed');\n"
+        match (BuildFs.write_text(std.path.join(name, "test.mjs"), test_js)) {
+            .Ok(_) => ()
+            .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+        }
+    }
+
+    if (target_includes_bun(target_mode)) {
+        let test_bun = "import assert from 'node:assert/strict';\nimport { add, greet } from './dist/bun.ts';\n\nassert.equal(add(2, 3), 5);\nassert.equal(greet('Blood'), 'Hello, Blood!');\nconsole.log('ok: bun:ffi smoke test passed');\n"
+        match (BuildFs.write_text(std.path.join(name, "test-bun.ts"), test_bun)) {
+            .Ok(_) => ()
+            .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+        }
+    }
+
+    std.sys.Stdio.write_out("created blood-napi project '$name' (target: ${target_mode_name(target_mode)}, rt-prefix: $pfx)\n") catch { std.sys.IoError { .. } => return 1 }
+    0
+}
+
+fn cmd_gen(args: Vec<str>) -> u8 needs { BuildFs, std.sys.Stdio } {
+    let opts = match (parse_opts(args)) {
+        .Ok(o) => o
+        .Err(msg) => { std.sys.Stdio.eprintln("error: $msg"); return 1 }
+    }
+    match (generate_all(opts)) {
+        .Ok(spec) => {
+            std.sys.Stdio.write_out("ok: generated ${spec.functions.len()} binding(s) in ${opts.out_dir} (rt-prefix: ${spec.rt_prefix})\n") catch { std.sys.IoError { .. } => return 1 }
+            0
+        }
+        .Err(msg) => {
+            std.sys.Stdio.eprintln("error: $msg")
+            1
+        }
+    }
+}
+
+fn cmd_build(args: Vec<str>) -> u8 needs { BuildFs, BuildProc, std.sys.Stdio } {
+    let opts = match (parse_opts(args)) {
+        .Ok(o) => o
+        .Err(msg) => { std.sys.Stdio.eprintln("error: $msg"); return 1 }
+    }
+    match (build_all(opts)) {
+        .Ok(spec) => {
+            std.sys.Stdio.write_out("ok: built ${spec.pkg_name} (${target_mode_name(spec.target_mode)}, rt-prefix: ${spec.rt_prefix}) -> ${opts.out_dir}\n") catch { std.sys.IoError { .. } => return 1 }
+            0
+        }
+        .Err(msg) => {
+            std.sys.Stdio.eprintln("error: $msg")
+            1
+        }
+    }
+}
+
+fn cmd_pack(args: Vec<str>) -> u8 needs { BuildFs, std.sys.Stdio } {
+    let opts = match (parse_opts(args)) {
+        .Ok(o) => o
+        .Err(msg) => { std.sys.Stdio.eprintln("error: $msg"); return 1 }
+    }
+    let spec = match (generate_all(opts)) {
+        .Ok(s) => s
+        .Err(msg) => { std.sys.Stdio.eprintln("error: $msg"); return 1 }
+    }
+    match (pack_npm_layout(spec, opts.out_dir)) {
+        .Ok(_) => {
+            std.sys.Stdio.write_out("ok: generated npm multi-platform manifests in ${opts.out_dir}\n") catch { std.sys.IoError { .. } => return 1 }
+            0
+        }
+        .Err(msg) => {
+            std.sys.Stdio.eprintln("error: $msg")
+            1
+        }
+    }
+}
+
+fn cmd_test(args: Vec<str>) -> u8 needs { BuildFs, BuildProc, std.sys.Stdio } {
+    let project_dir = flag_value(args, "--path") ?? "."
+    let test_file = "test.mjs"
+    let has_node_test = BuildFs.exists(std.path.join(project_dir, test_file))
+    if (has_node_test) {
+        let nres = BuildProc.run_cmd("node", [test_file.clone()], project_dir)
+        if (!nres.stdout.is_empty()) {
+            std.sys.Stdio.write_out(nres.stdout) catch { std.sys.IoError { .. } => return 1 }
+        }
+        if (!nres.ok) {
+            std.sys.Stdio.eprintln("error: node test failed:\n${nres.stderr}")
+            return 1
+        }
+    }
+    let bres = BuildProc.run_cmd("bun", ["--version"], project_dir)
+    if (bres.ok) {
+        let bun_test_file = "test-bun.ts"
+        if (BuildFs.exists(std.path.join(project_dir, bun_test_file))) {
+            let bt = BuildProc.run_cmd("bun", [bun_test_file], project_dir)
+            if (!bt.stdout.is_empty()) {
+                std.sys.Stdio.write_out(bt.stdout) catch { std.sys.IoError { .. } => return 1 }
+            }
+            if (!bt.ok) {
+                std.sys.Stdio.eprintln("error: bun:ffi test failed:\n${bt.stderr}")
+                return 1
+            }
+        }
+    }
+    0
+}

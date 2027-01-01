@@ -1,0 +1,83 @@
+// Example Blood package exercising every blood-napi v0.1.0 ABI type.
+
+/// Adds two signed 32-bit integers.
+/// @napi
+pub fn add_i32(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+/// Multiplies two 64-bit signed integers (bigint in JS).
+/// @napi
+pub fn mul_i64(a: i64, b: i64) -> i64 {
+    a * b
+}
+
+/// Computes FNV-1a 64-bit hash over a byte buffer (zero-copy input borrow).
+/// @napi
+@overflow(wrap)
+pub fn fnv1a_hash(data: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037
+    let prime: u64 = 1099511628211
+    for i in 0..data.len() {
+        h = (h ^ data[i].to_u64()) * prime
+    }
+    h
+}
+
+/// Multiplies a floating-point value by a scalar factor.
+/// @napi
+pub fn scale_f64(value: f64, factor: f64) -> f64 {
+    value * factor
+}
+
+/// Returns true if n is even.
+/// @napi
+pub fn is_even(n: i32) -> bool {
+    (n % 2) == 0
+}
+
+/// Formats a UTF-8 greeting (supports accents and emojis).
+/// @napi
+pub fn greet(name: str) -> str {
+    "Olá, $name! 🩸"
+}
+
+/// XOR-transforms a byte buffer and returns an owned Buffer/Uint8Array.
+/// @napi
+pub fn xor_bytes(data: [u8], key: u32) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(data.len())
+    let k: u8 = (key & 255).to_u8()
+    for i in 0..data.len() {
+        out.push(data[i] ^ k)
+    }
+    out
+}
+
+/// Returns Some(x) if x is positive, None otherwise (maps to null in JS).
+/// @napi
+pub fn positive_only(x: i32) -> Option<i32> {
+    if (x > 0) {
+        .Some(x)
+    } else {
+        .None
+    }
+}
+
+/// Checked floating-point division returning Result<f64, str>.
+/// Err becomes a catchable JS Error.
+/// @napi
+pub fn checked_div(a: f64, b: f64) -> Result<f64, str> {
+    if (b == 0.0) {
+        .Err("division by zero")
+    } else {
+        .Ok(a / b)
+    }
+}
+
+/// Controlled trap test: indexing out of bounds triggers a Blood trap,
+/// proving Node.js/Bun catches it as an Error instead of segfaulting.
+/// @napi
+pub fn trigger_trap(idx: u32) -> i32 {
+    let arr: Vec<i32> = [10, 20, 30]
+    arr[idx.to_u64()]
+}

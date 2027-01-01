@@ -1,0 +1,90 @@
+// Deterministic tests for compiler and packager using MemFs + fake BuildProc via `provide`.
+
+layer FakeBuildProc: BuildProc {
+    fn run_cmd(program: str, args: Vec<str>, _cwd: str) -> CmdResult {
+        if (program == "node" && args.len() >= 2 && args[1] == "process.platform") {
+            CmdResult { ok: true, stdout: "linux\n", stderr: "" }
+        } else if (program == "node") {
+            CmdResult { ok: true, stdout: "/usr/include/node\n", stderr: "" }
+        } else if (program == "blood" && args.len() > 3) {
+            CmdResult { ok: true, stdout: "ok", stderr: "" }
+        } else if (program == "cc" && args.len() > 3) {
+            CmdResult { ok: true, stdout: "", stderr: "" }
+        } else {
+            CmdResult { ok: false, stdout: "", stderr: "unexpected command: $program" }
+        }
+    }
+}
+
+test "compiler builds both staticlib and cdylib using MemFs and FakeBuildProc" {
+    let res = provide { std.sys.MemFs, LiveBuildFs, FakeBuildProc } {
+        std.sys.Fs.make_dir_all("proj/src/nested") ?
+        std.sys.write_text("proj/package.blood", "Package {\n    name: \"demo\"\n    version: \"0.1.0\"\n}\n") ?
+        std.sys.write_text("proj/src/lib.blood", "/// @napi\npub fn add(a: i32, b: i32) -> i32 { a + b }\n") ?
+        std.sys.write_text("proj/src/nested/math.blood", "/// @napi\npub fn sub(a: i32, b: i32) -> i32 { a - b }\n") ?
+
+        let opts = BuildOptions {
+            project_dir: "proj"
+            out_dir: "proj/dist"
+            target_mode: .Both
+            release: true
+            triple: .None
+            rt_prefix_override: .None
+        }
+        let built = build_all(opts)
+        assert(built is .Ok(_))
+        assert(std.sys.Fs.exists("proj/src/napi_bridge.blood") ?)
+        assert(std.sys.Fs.exists("proj/dist/napi_glue.c") ?)
+        assert(std.sys.Fs.exists("proj/dist/index.d.ts") ?)
+        assert(std.sys.Fs.exists("proj/dist/index.js") ?)
+        assert(std.sys.Fs.exists("proj/dist/index.mjs") ?)
+        assert(std.sys.Fs.exists("proj/dist/bun.ts") ?)
+
+        let bridge = std.sys.Fs.read_text("proj/src/napi_bridge.blood") ?
+        assert(bridge.contains("@export(\"demo_add\")"))
+        assert(bridge.contains("@export(\"demo_sub\")"))
+        assert(bridge.contains("@export(\"demo_free_bytes\")"))
+
+        let glue = std.sys.Fs.read_text("proj/dist/napi_glue.c") ?
+        assert(glue.contains("demo_last_trap_code()"))
+
+        if (built is .Ok(spec)) {
+            let pack_res = pack_npm_layout(spec, "proj/dist")
+            assert(pack_res is .Ok(_))
+            assert(std.sys.Fs.exists("proj/dist/package.json") ?)
+            assert(std.sys.Fs.exists("proj/dist/npm/linux-x64-gnu/package.json") ?)
+        }
+        true
+    }
+    assert(res)
+}
+
+test "blood_build_args always passes --rt-prefix and --emit-header" {
+    let args = blood_build_args("proj", "staticlib", "dist/libdemo.a", "dist/demo.h", "demo", true, .Some("aarch64-apple-darwin"))
+    let joined = std.text.join(args, " ")
+    assert(joined.contains("--emit staticlib"))
+    assert(joined.contains("--emit-header dist/demo.h"))
+    assert(joined.contains("--rt-prefix demo"))
+    assert(joined.contains("--release"))
+    assert(joined.contains("--target aarch64-apple-darwin"))
+}
+
+test "packager generates root and platform package.json manifests" {
+    let spec = ApiSpec {
+        pkg_name: "fast_hash"
+        pkg_version: "0.1.0"
+        rt_prefix: "fast_hash"
+        target_mode: .Both
+        functions: []
+    }
+    let root = generate_root_package_json(spec)
+    assert(root.contains("\"@fast_hash/linux-x64-gnu\": \"0.1.0\""))
+    assert(root.contains("\"@fast_hash/darwin-arm64\": \"0.1.0\""))
+    assert(root.contains("\"@fast_hash/win32-x64-msvc\": \"0.1.0\""))
+    assert(root.contains("\"./bun\": \"./bun.ts\""))
+
+    let plat = PlatformTarget { npm_suffix: "linux-x64-gnu", os: "linux", cpu: "x64", ext: "node" }
+    let pjson = generate_platform_package_json(spec, plat)
+    assert(pjson.contains("\"name\": \"@fast_hash/linux-x64-gnu\""))
+    assert(pjson.contains("\"fast_hash.linux-x64-gnu.node\""))
+}

@@ -1,0 +1,25 @@
+# Blood toolchain & store
+.blood-store/
+*.blood-store/
+target/
+
+# Generated native & FFI artifacts
+*.node
+*.so
+*.dylib
+*.dll
+*.a
+*.o
+*.lib
+*.exp
+*.pdb
+examples/*/dist/
+examples/*/src/napi_bridge.blood
+
+# Node / Bun / npm
+node_modules/
+npm/
+dist/
+*.log
+.DS_Store
+Thumbs.db

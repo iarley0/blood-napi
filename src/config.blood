@@ -1,0 +1,51 @@
+// Pure package configuration parser for blood-napi.
+// Reads Blood package.blood fields (name, version, entry) without I/O.
+
+pub struct PackageConfig {
+    pub name: str
+    pub version: str
+    pub entry: str
+    pub rt_prefix: str
+    pub npm_scope: str
+}
+
+/// Extracts the value of a quoted string field like `name: "fast_hash"`.
+pub fn extract_quoted_field(src: str, key: str) -> Option<str> {
+    let lines = src.lines()
+    for line in lines {
+        let trimmed = line.trim()
+        if (trimmed.starts_with(key)) {
+            let rest = trimmed[key.len()..trimmed.len()].trim()
+            if (rest.starts_with(":")) {
+                let after_colon = rest[1..rest.len()].trim()
+                if (after_colon.starts_with("\"")) {
+                    let tail = after_colon[1..after_colon.len()]
+                    match (try tail.find("\"")) {
+                        .Ok(end) => return .Some(tail[0..end].clone())
+                        .Err(_) => return .None
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn parse_package_blood(src: str, rt_prefix_override: Option<str>) -> Result<PackageConfig, str> {
+    let name = extract_quoted_field(src, "name") ?? {
+        return .Err("package.blood is missing required string field 'name'")
+    }
+    let version = extract_quoted_field(src, "version") ?? "0.1.0"
+    let entry = extract_quoted_field(src, "entry") ?? "src.lib"
+    let rt_prefix = match (rt_prefix_override) {
+        .Some(p) => sanitize_rt_prefix(p)
+        .None => sanitize_rt_prefix(name)
+    }
+    .Ok(PackageConfig {
+        name: name
+        version: version
+        entry: entry
+        rt_prefix: rt_prefix
+        npm_scope: "@$name"
+    })
+}

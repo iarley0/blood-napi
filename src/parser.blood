@@ -1,0 +1,333 @@
+// Pure parser for `/// @napi` annotated Blood functions.
+// Scans source text deterministically and reports errors with file + line number.
+
+pub struct ParseError {
+    pub file: str
+    pub line: u64
+    pub message: str
+}
+
+pub fn format_parse_error(e: ParseError) -> str {
+    "${e.file}:${e.line}: ${e.message}"
+}
+
+pub fn parse_file(
+    file_path: str
+    module_path: str
+    rt_prefix: str
+    source: str
+) -> Result<Vec<ExportFn>, ParseError> {
+    let lines = source.lines()
+    let out: Vec<ExportFn> = []
+    let pending_napi: bool = false
+    let pending_js_name: Option<str> = .None
+    let doc_lines: Vec<str> = []
+
+    for i in 0..lines.len() {
+        let raw_line = lines[i]
+        let trimmed = raw_line.trim()
+        let line_no = i + 1
+
+        if (trimmed.starts_with("///")) {
+            let content = trimmed[3..trimmed.len()].trim()
+            if (content.starts_with("@napi")) {
+                pending_napi = true
+                let rest = content[5..content.len()].trim()
+                if (!rest.is_empty()) {
+                    pending_js_name = parse_napi_attr_name(rest)
+                }
+            } else if (!content.is_empty()) {
+                doc_lines.push(content.clone())
+            }
+            continue
+        }
+
+        if (!pending_napi) {
+            if (!trimmed.is_empty() && !trimmed.starts_with("@") && !trimmed.starts_with("//")) {
+                doc_lines.clear()
+            }
+            continue
+        }
+
+        if (trimmed.is_empty() || trimmed.starts_with("@")) {
+            continue
+        }
+
+        // Parse the function signature (may span multiple lines until `{`).
+        let sig = collect_signature(lines, i)
+        let parsed = parse_fn_signature(sig, module_path, rt_prefix, pending_js_name, std.text.join(doc_lines, " "), file_path, line_no)
+        match (parsed) {
+            .Ok(export_fn) => {
+                out.push(move export_fn)
+                pending_napi = false
+                pending_js_name = .None
+                doc_lines.clear()
+            }
+            .Err(err) => return .Err(move err)
+        }
+    }
+
+    if (pending_napi) {
+        return .Err(ParseError {
+            file: file_path.clone()
+            line: lines.len()
+            message: "dangling '/// @napi' annotation without following function declaration"
+        })
+    }
+
+    .Ok(move out)
+}
+
+fn parse_napi_attr_name(rest: str) -> Option<str> {
+    if (rest.starts_with("(") && rest.ends_with(")")) {
+        let inner = rest[1..(rest.len() - 1)].trim()
+        if (inner.starts_with("name")) {
+            let after = inner[4..inner.len()].trim()
+            if (after.starts_with("=")) {
+                let val = after[1..after.len()].trim()
+                if (val.starts_with("\"") && val.ends_with("\"") && val.len() >= 2) {
+                    return .Some(val[1..(val.len() - 1)].clone())
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn collect_signature(lines: Vec<str>, start_idx: u64) -> str {
+    let acc = ""
+    for i in start_idx..lines.len() {
+        let t = lines[i].trim()
+        if (!acc.is_empty()) {
+            acc.push(" ")
+        }
+        match (try t.find("{")) {
+            .Ok(brace) => {
+                acc.push(t[0..brace].trim())
+                return acc
+            }
+            .Err(_) => acc.push(t)
+        }
+    }
+    acc
+}
+
+fn parse_fn_signature(
+    sig: str
+    module_path: str
+    rt_prefix: str
+    js_name_override: Option<str>
+    doc: str
+    file_path: str
+    line_no: u64
+) -> Result<ExportFn, ParseError> {
+    let s = sig.trim()
+    let after_pub = if (s.starts_with("pub fn ")) {
+        s[7..s.len()].trim()
+    } else if (s.starts_with("fn ")) {
+        return .Err(ParseError {
+            file: file_path.clone()
+            line: line_no
+            message: "functions marked '/// @napi' must be declared 'pub fn'"
+        })
+    } else {
+        return .Err(ParseError {
+            file: file_path.clone()
+            line: line_no
+            message: "expected 'pub fn' after '/// @napi', got '$s'"
+        })
+    }
+
+    let open_paren = after_pub.find("(") catch {
+        NotFound {} => return .Err(ParseError {
+            file: file_path.clone()
+            line: line_no
+            message: "missing '(' in function signature"
+        })
+    }
+    let blood_name = after_pub[0..open_paren].trim().clone()
+    if (blood_name.is_empty()) {
+        return .Err(ParseError {
+            file: file_path.clone()
+            line: line_no
+            message: "empty function name in signature"
+        })
+    }
+
+    let after_open = after_pub[(open_paren + 1)..after_pub.len()]
+    let close_paren = find_matching_paren(after_open) ?? {
+        return .Err(ParseError {
+            file: file_path.clone()
+            line: line_no
+            message: "unclosed '(' in parameter list of '$blood_name'"
+        })
+    }
+
+    let params_raw = after_open[0..close_paren].trim()
+    let params = parse_params(params_raw, file_path, line_no) ?
+
+    let rest = after_open[(close_paren + 1)..after_open.len()].trim()
+    let (ret_type, fails_str, err_is_str) = parse_return_clause(rest, file_path, line_no) ?
+
+    let js_name = match (js_name_override) {
+        .Some(n) => sanitize_ident(n)
+        .None => sanitize_ident(snake_to_camel(blood_name))
+    }
+    let c_name = sanitize_ident("${rt_prefix}_${blood_name}")
+
+    .Ok(ExportFn {
+        blood_name: blood_name
+        js_name: js_name
+        c_name: c_name
+        module_path: module_path.clone()
+        params: move params
+        ret: ret_type
+        fails_str: fails_str
+        err_is_str: err_is_str
+        doc: doc.clone()
+        line: line_no
+    })
+}
+
+fn find_matching_paren(s: str) -> Option<u64> {
+    let depth: i32 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b == 40) {
+            depth += 1
+        } else if (b == 41) {
+            if (depth == 0) {
+                return .Some(i)
+            }
+            depth -= 1
+        }
+    }
+    .None
+}
+
+fn split_top_level_commas(s: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let depth: i32 = 0
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b == 60 || b == 40 || b == 91) {
+            depth += 1
+        } else if (b == 62 || b == 41 || b == 93) {
+            depth -= 1
+        } else if (b == 44 && depth == 0) {
+            let chunk = s[start..i].trim()
+            if (!chunk.is_empty()) {
+                parts.push(chunk.clone())
+            }
+            start = i + 1
+        }
+    }
+    if (start <= s.len()) {
+        let tail = s[start..s.len()].trim()
+        if (!tail.is_empty()) {
+            parts.push(tail.clone())
+        }
+    }
+    parts
+}
+
+fn parse_params(raw: str, file_path: str, line_no: u64) -> Result<Vec<Param>, ParseError> {
+    let out: Vec<Param> = []
+    if (raw.is_empty()) {
+        return .Ok(move out)
+    }
+    let parts = split_top_level_commas(raw)
+    for part in parts {
+        let colon = part.find(":") catch {
+            NotFound {} => return .Err(ParseError {
+                file: file_path.clone()
+                line: line_no
+                message: "parameter '$part' is missing ': Type'"
+            })
+        }
+        let pname_raw = part[0..colon].trim()
+        let pname = if (pname_raw.starts_with("mut ")) {
+            pname_raw[4..pname_raw.len()].trim()
+        } else if (pname_raw.starts_with("move ")) {
+            pname_raw[5..pname_raw.len()].trim()
+        } else {
+            pname_raw
+        }
+        let ptype_raw = part[(colon + 1)..part.len()].trim()
+        let is_slice = ptype_raw == "[u8]" || ptype_raw == "[]u8"
+        let ty = match (scalar_from_name(ptype_raw)) {
+            .Some(sc) => sc
+            .None => return .Err(ParseError {
+                file: file_path.clone()
+                line: line_no
+                message: "unsupported parameter type '$ptype_raw' for parameter '$pname'"
+            })
+        }
+        out.push(Param {
+            name: pname.clone()
+            ty: ty
+            is_slice: is_slice
+        })
+    }
+    .Ok(move out)
+}
+
+fn parse_return_clause(
+    rest: str
+    file_path: str
+    line_no: u64
+) -> Result<(AbiType, bool, bool), ParseError> {
+    let fails_str: bool = false
+    let err_is_str: bool = false
+
+    let ret_part = if (rest.starts_with("->")) {
+        let after_arrow = rest[2..rest.len()].trim()
+        match (try after_arrow.find(" fails ")) {
+            .Ok(idx) => {
+                fails_str = true
+                after_arrow[0..idx].trim()
+            }
+            .Err(_) => match (try after_arrow.find(" needs ")) {
+                .Ok(idx) => after_arrow[0..idx].trim()
+                .Err(_) => after_arrow
+            }
+        }
+    } else {
+        return .Err(ParseError {
+            file: file_path.clone()
+            line: line_no
+            message: "expected explicit return type '-> Type' on '/// @napi' function"
+        })
+    }
+
+    if (ret_part.starts_with("Result<") && ret_part.ends_with(">")) {
+        let body = ret_part[7..(ret_part.len() - 1)].trim()
+        match (try body.find(",")) {
+            .Ok(idx) => {
+                let err_ty = body[(idx + 1)..body.len()].trim()
+                if (err_ty == "str") {
+                    err_is_str = true
+                } else {
+                    return .Err(ParseError {
+                        file: file_path.clone()
+                        line: line_no
+                        message: "unsupported Result error type '$err_ty'; only 'str' is supported in v0.1.0"
+                    })
+                }
+            }
+            .Err(_) => ()
+        }
+    }
+
+    let abi_ty = match (parse_abi_type(ret_part)) {
+        .Ok(t) => t
+        .Err(msg) => return .Err(ParseError {
+            file: file_path.clone()
+            line: line_no
+            message: msg
+        })
+    }
+
+    .Ok((abi_ty, fails_str, err_is_str))
+}

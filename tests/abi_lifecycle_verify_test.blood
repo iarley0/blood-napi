@@ -1,0 +1,92 @@
+// State-machine model checking the BloodBytes / handle lifecycle invariant:
+// every non-zero handle allocated across the FFI boundary must be freed
+// exactly once, including on trap and error paths.
+
+@derive(Copy, Eq)
+pub struct HandlePool {
+    pub live: i64
+    pub alloc_count: i64
+    pub free_count: i64
+    pub double_free_detected: bool
+}
+
+pub fn pool_new() -> HandlePool {
+    HandlePool { live: 0, alloc_count: 0, free_count: 0, double_free_detected: false }
+}
+
+pub fn pool_alloc(mut p: HandlePool) -> u64 {
+    p.live += 1
+    p.alloc_count += 1
+    p.alloc_count.to_u64()
+}
+
+pub fn pool_free(mut p: HandlePool, handle: u64) -> bool {
+    if (handle == 0) {
+        return false
+    }
+    if (p.live <= 0) {
+        p.double_free_detected = true
+        return false
+    }
+    p.live -= 1
+    p.free_count += 1
+    true
+}
+
+pub fn pool_is_balanced(p: HandlePool) -> bool {
+    p.live == 0 && p.alloc_count == p.free_count && !p.double_free_detected
+}
+
+fn simulate_take_bytes(mut p: HandlePool, trap_on_len: bool, trap_on_copy: bool) -> bool {
+    let h = pool_alloc(mut p)
+    if (trap_on_len) {
+        pool_free(mut p, h)
+        return false
+    }
+    if (trap_on_copy) {
+        pool_free(mut p, h)
+        return false
+    }
+    pool_free(mut p, h)
+    true
+}
+
+test "verify: handle lifecycle frees exactly once on ok, len-trap, and copy-trap" {
+    let p = pool_new()
+    assert(simulate_take_bytes(mut p, false, false))
+    assert(pool_is_balanced(p))
+
+    assert(!simulate_take_bytes(mut p, true, false))
+    assert(pool_is_balanced(p))
+
+    assert(!simulate_take_bytes(mut p, false, true))
+    assert(pool_is_balanced(p))
+
+    // Freeing zero handle is a safe no-op.
+    assert(!pool_free(mut p, 0))
+    assert(pool_is_balanced(p))
+    assert(p.alloc_count == 3)
+    assert(p.free_count == 3)
+}
+
+test "verify: generated C and Bun wrappers always call free_bytes on every exit path" {
+    let spec = ApiSpec {
+        pkg_name: "check_life"
+        pkg_version: "0.1.0"
+        rt_prefix: "check_life"
+        target_mode: .Both
+        functions: [
+            ExportFn {
+                blood_name: "echo", js_name: "echo", c_name: "check_life_echo", module_path: "m",
+                params: [Param { name: "s", ty: .Str, is_slice: false }],
+                ret: .Result(.Str), fails_str: false, err_is_str: true, doc: "", line: 1
+            }
+        ]
+    }
+    let c = generate_c_napi(spec)
+    assert(c.contains("check_life_free_bytes(handle);"))
+    assert(c.contains("check_life_free_bytes(err_handle);"))
+
+    let bun = generate_bun_ffi(spec)
+    assert(bun.contains("} finally {\n    lib.symbols.check_life_free_bytes(handle);"))
+}

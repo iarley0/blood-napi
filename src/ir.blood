@@ -1,0 +1,381 @@
+// Core Intermediate Representation for blood-napi bindings.
+// Pure module: no I/O, no std.Unsafe, no allow_ffi.
+
+@derive(Copy, Eq)
+pub enum TargetMode {
+    Napi
+    BunFfi
+    Both
+}
+
+pub fn target_mode_parse(s: str) -> Result<TargetMode, str> {
+    let lo = std.text.ascii_lower_str(s.trim())
+    match (lo) {
+        "napi" => .Ok(.Napi)
+        "bun-ffi" | "bunffi" | "bun" => .Ok(.BunFfi)
+        "both" | "all" => .Ok(.Both)
+        _ => .Err("invalid target '$s'; expected napi, bun-ffi, or both")
+    }
+}
+
+pub fn target_mode_name(m: TargetMode) -> str {
+    match (m) {
+        .Napi => "napi"
+        .BunFfi => "bun-ffi"
+        .Both => "both"
+    }
+}
+
+pub fn target_includes_napi(m: TargetMode) -> bool {
+    match (m) {
+        .Napi | .Both => true
+        .BunFfi => false
+    }
+}
+
+pub fn target_includes_bun(m: TargetMode) -> bool {
+    match (m) {
+        .BunFfi | .Both => true
+        .Napi => false
+    }
+}
+
+/// Supported primitive and container ABI types for blood-napi v0.1.0.
+@derive(Copy, Eq)
+pub enum ScalarType {
+    I32
+    U32
+    I64
+    U64
+    F64
+    Bool
+    Str
+    Bytes
+}
+
+@derive(Copy, Eq)
+pub enum AbiType {
+    I32
+    U32
+    I64
+    U64
+    F64
+    Bool
+    Str
+    Bytes
+    Option(ScalarType)
+    Result(ScalarType)
+}
+
+pub fn scalar_from_name(s: str) -> Option<ScalarType> {
+    let t = s.trim()
+    match (t) {
+        "i32" => .Some(.I32)
+        "u32" => .Some(.U32)
+        "i64" => .Some(.I64)
+        "u64" => .Some(.U64)
+        "f64" => .Some(.F64)
+        "bool" => .Some(.Bool)
+        "str" => .Some(.Str)
+        "Bytes" | "[]u8" | "[u8]" | "Vec<u8>" => .Some(.Bytes)
+        _ => .None
+    }
+}
+
+pub fn scalar_to_blood(t: ScalarType) -> str {
+    match (t) {
+        .I32 => "i32"
+        .U32 => "u32"
+        .I64 => "i64"
+        .U64 => "u64"
+        .F64 => "f64"
+        .Bool => "bool"
+        .Str => "str"
+        .Bytes => "Vec<u8>"
+    }
+}
+
+pub fn scalar_to_c(t: ScalarType) -> str {
+    match (t) {
+        .I32 => "int32_t"
+        .U32 => "uint32_t"
+        .I64 => "int64_t"
+        .U64 => "uint64_t"
+        .F64 => "double"
+        .Bool => "bool"
+        .Str => "uint64_t"
+        .Bytes => "uint64_t"
+    }
+}
+
+pub fn scalar_to_ts(t: ScalarType) -> str {
+    match (t) {
+        .I32 | .U32 | .F64 => "number"
+        .I64 | .U64 => "bigint"
+        .Bool => "boolean"
+        .Str => "string"
+        .Bytes => "Buffer"
+    }
+}
+
+pub fn scalar_to_bun_param_ts(t: ScalarType) -> str {
+    match (t) {
+        .I32 | .U32 | .F64 => "number"
+        .I64 | .U64 => "bigint"
+        .Bool => "boolean"
+        .Str => "string"
+        .Bytes => "Uint8Array"
+    }
+}
+
+pub fn scalar_is_bytes_like(t: ScalarType) -> bool {
+    match (t) {
+        .Str | .Bytes => true
+        _ => false
+    }
+}
+
+pub fn scalar_to_ffi_type(t: ScalarType) -> str {
+    match (t) {
+        .I32 => "FFIType.i32"
+        .U32 => "FFIType.u32"
+        .I64 => "FFIType.i64"
+        .U64 => "FFIType.u64"
+        .F64 => "FFIType.f64"
+        .Bool => "FFIType.bool"
+        .Str | .Bytes => "FFIType.u64"
+    }
+}
+
+pub fn abi_type_to_ts(t: AbiType) -> str {
+    match (t) {
+        .I32 | .U32 | .F64 => "number"
+        .I64 | .U64 => "bigint"
+        .Bool => "boolean"
+        .Str => "string"
+        .Bytes => "Buffer"
+        .Option(inner) => "${scalar_to_ts(inner)} | null"
+        .Result(inner) => scalar_to_ts(inner)
+    }
+}
+
+pub fn abi_type_to_bun_ret_ts(t: AbiType) -> str {
+    match (t) {
+        .I32 | .U32 | .F64 => "number"
+        .I64 | .U64 => "bigint"
+        .Bool => "boolean"
+        .Str => "string"
+        .Bytes => "Uint8Array"
+        .Option(inner) => "${scalar_to_bun_param_ts(inner)} | null"
+        .Result(inner) => scalar_to_bun_param_ts(inner)
+    }
+}
+
+pub fn abi_is_param_supported(t: AbiType) -> bool {
+    match (t) {
+        .Option(_) | .Result(_) => false
+        _ => true
+    }
+}
+
+pub fn abi_to_scalar(t: AbiType) -> Option<ScalarType> {
+    match (t) {
+        .I32 => .Some(.I32)
+        .U32 => .Some(.U32)
+        .I64 => .Some(.I64)
+        .U64 => .Some(.U64)
+        .F64 => .Some(.F64)
+        .Bool => .Some(.Bool)
+        .Str => .Some(.Str)
+        .Bytes => .Some(.Bytes)
+        .Option(_) | .Result(_) => .None
+    }
+}
+
+pub fn parse_abi_type(raw: str) -> Result<AbiType, str> {
+    let t = raw.trim()
+    if (t.starts_with("Option<") && t.ends_with(">")) {
+        let inner = t[7..(t.len() - 1)].trim()
+        match (scalar_from_name(inner)) {
+            .Some(sc) => .Ok(.Option(sc))
+            .None => .Err("unsupported Option inner type '$inner'")
+        }
+    } else if (t.starts_with("Result<") && t.ends_with(">")) {
+        let body = t[7..(t.len() - 1)].trim()
+        let ok_part = match (try body.find(",")) {
+            .Ok(idx) => body[0..idx].trim()
+            .Err(_) => body
+        }
+        match (scalar_from_name(ok_part)) {
+            .Some(sc) => .Ok(.Result(sc))
+            .None => .Err("unsupported Result Ok type '$ok_part'")
+        }
+    } else {
+        match (scalar_from_name(t)) {
+            .Some(.I32) => .Ok(.I32)
+            .Some(.U32) => .Ok(.U32)
+            .Some(.I64) => .Ok(.I64)
+            .Some(.U64) => .Ok(.U64)
+            .Some(.F64) => .Ok(.F64)
+            .Some(.Bool) => .Ok(.Bool)
+            .Some(.Str) => .Ok(.Str)
+            .Some(.Bytes) => .Ok(.Bytes)
+            .None => .Err("unsupported ABI type '$t'")
+        }
+    }
+}
+
+pub struct Param {
+    pub name: str
+    pub ty: ScalarType
+    /// True when the original Blood parameter type was `[u8]` / `[]u8` (slice) vs `Vec<u8>`.
+    pub is_slice: bool
+}
+
+pub struct ExportFn {
+    pub blood_name: str
+    pub js_name: str
+    pub c_name: str
+    pub module_path: str
+    pub params: Vec<Param>
+    pub ret: AbiType
+    pub fails_str: bool
+    pub err_is_str: bool
+    pub doc: str
+    pub line: u64
+}
+
+pub struct ApiSpec {
+    pub pkg_name: str
+    pub pkg_version: str
+    pub rt_prefix: str
+    pub target_mode: TargetMode
+    pub functions: Vec<ExportFn>
+}
+
+pub fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+pub fn is_ascii_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+pub fn is_ascii_ident_char(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b) || b == 95
+}
+
+pub fn to_lower_ascii_byte(b: u8) -> u8 {
+    if (b >= 65 && b <= 90) { b + 32 } else { b }
+}
+
+/// Sanitizes an arbitrary package name into a valid, non-`blood` C/linker runtime prefix.
+/// Output contains only lowercase ASCII letters, digits, and underscores, starts with a letter,
+/// and never equals "blood".
+pub fn sanitize_rt_prefix(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let prev_underscore: bool = true
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if (is_ascii_alpha(b) || is_ascii_digit(b)) {
+            out.push_byte(to_lower_ascii_byte(b))
+            prev_underscore = false
+        } else if (!prev_underscore) {
+            out.push_byte(95)
+            prev_underscore = true
+        }
+    }
+    let cleaned = out.to_str() catch { std.Malformed { .. } => "pkg" }
+    let trimmed = trim_trailing_underscores(cleaned)
+    let base = if (trimmed.is_empty()) {
+        "pkg"
+    } else if (is_ascii_digit(trimmed.byte(0))) {
+        "bn_$trimmed"
+    } else {
+        trimmed.clone()
+    }
+    if (base == "blood") {
+        "bn_blood"
+    } else if (base.len() > 32) {
+        base[0..32].clone()
+    } else {
+        base
+    }
+}
+
+pub fn trim_trailing_underscores(s: str) -> str {
+    loop (end: u64 = s.len()) {
+        if (end == 0) {
+            return ""
+        }
+        if (s.byte(end - 1) == 95) {
+            continue(end - 1)
+        }
+        return s[0..end].clone()
+    }
+}
+
+/// Converts snake_case to camelCase for idiomatic JS/TS API names.
+pub fn snake_to_camel(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let upper_next: bool = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b == 95) {
+            if (!out.is_empty()) {
+                upper_next = true
+            }
+        } else if (upper_next && b >= 97 && b <= 122) {
+            out.push_byte(b - 32)
+            upper_next = false
+        } else {
+            out.push_byte(b)
+            upper_next = false
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Converts a package name into a valid C/TS identifier.
+pub fn sanitize_ident(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if (is_ascii_ident_char(b)) {
+            out.push_byte(b)
+        } else {
+            out.push_byte(95)
+        }
+    }
+    let s = out.to_str() catch { std.Malformed { .. } => "id" }
+    if (s.is_empty()) {
+        "id"
+    } else if (is_ascii_digit(s.byte(0))) {
+        "_$s"
+    } else {
+        s
+    }
+}
+
+/// Validates an ApiSpec for duplicate JS/C symbols and valid runtime prefix.
+pub fn validate_spec(spec: ApiSpec) -> Result<(), str> {
+    if (spec.rt_prefix.is_empty()) {
+        return .Err("rt_prefix must not be empty")
+    }
+    if (spec.rt_prefix == "blood") {
+        return .Err("rt_prefix must not be 'blood' (reserved by runtime)")
+    }
+    let seen_c = Set.new<str>()
+    let seen_js = Set.new<str>()
+    for f in spec.functions {
+        if (seen_c.contains(f.c_name)) {
+            return .Err("duplicate C export symbol '${f.c_name}'")
+        }
+        seen_c.insert(f.c_name.clone())
+        if (seen_js.contains(f.js_name)) {
+            return .Err("duplicate JS export name '${f.js_name}'")
+        }
+        seen_js.insert(f.js_name.clone())
+    }
+    .Ok(())
+}

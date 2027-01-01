@@ -1,0 +1,146 @@
+// Property tests for rt-prefix sanitization, identifier generation, and codegen invariants.
+
+fn is_valid_rt_prefix(s: str) -> bool {
+    if (s.is_empty() || s == "blood" || s.len() > 32) {
+        return false
+    }
+    let first = s.byte(0)
+    if (!((first >= 97 && first <= 122))) {
+        return false
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+        if (!ok) {
+            return false
+        }
+    }
+    true
+}
+
+test "property: sanitize_rt_prefix always produces valid non-reserved prefix" {
+    let inputs = [
+        "",
+        "blood",
+        "BLOOD",
+        "123",
+        "fast-hash",
+        "my/pkg@1.0",
+        "___weird___name___",
+        "a-very-long-package-name-that-exceeds-thirty-two-characters-easily",
+        "CamelCase123",
+        "foo.bar.baz",
+    ]
+    for raw in inputs {
+        let pfx = sanitize_rt_prefix(raw)
+        assert(is_valid_rt_prefix(pfx))
+        // Idempotent!
+        assert(sanitize_rt_prefix(pfx) == pfx)
+    }
+}
+
+test "property: sanitize_ident produces only valid ASCII identifier chars" {
+    let inputs = ["fast-hash", "123abc", "a.b/c", "ok_name", ""]
+    for raw in inputs {
+        let id = sanitize_ident(raw)
+        assert(!id.is_empty())
+        let first = id.byte(0)
+        assert(!is_ascii_digit(first))
+        for i in 0..id.len() {
+            assert(is_ascii_ident_char(id.byte(i)))
+        }
+    }
+}
+
+test "property: codegen emits rt-prefixed symbols consistently across Blood, C, and Bun" {
+    let fns: Vec<ExportFn> = [
+        ExportFn {
+            blood_name: "hash_bytes"
+            js_name: "hashBytes"
+            c_name: "fast_hash_hash_bytes"
+            module_path: "src.lib"
+            params: [Param { name: "data", ty: .Bytes, is_slice: true }]
+            ret: .U64
+            fails_str: false
+            err_is_str: false
+            doc: "Hash bytes"
+            line: 1
+        },
+        ExportFn {
+            blood_name: "greet"
+            js_name: "greet"
+            c_name: "fast_hash_greet"
+            module_path: "src.lib"
+            params: [Param { name: "name", ty: .Str, is_slice: false }]
+            ret: .Str
+            fails_str: false
+            err_is_str: false
+            doc: "Greet user"
+            line: 5
+        },
+    ]
+    let spec = ApiSpec {
+        pkg_name: "fast_hash"
+        pkg_version: "0.1.0"
+        rt_prefix: "fast_hash"
+        target_mode: .Both
+        functions: move fns
+    }
+    assert(validate_spec(spec) is .Ok(_))
+
+    let blood_code = generate_blood_bridge(spec)
+    assert(blood_code.contains("@export(\"fast_hash_bytes_len\")"))
+    assert(blood_code.contains("@export(\"fast_hash_bytes_copy\")"))
+    assert(blood_code.contains("@export(\"fast_hash_free_bytes\")"))
+    assert(blood_code.contains("@export(\"fast_hash_hash_bytes\")"))
+    assert(blood_code.contains("@export(\"fast_hash_greet\")"))
+    assert(!blood_code.contains("std.Unsafe"))
+
+    let c_code = generate_c_napi(spec)
+    assert(c_code.contains("#define NAPI_VERSION 8"))
+    assert(c_code.contains("fast_hash_last_trap_code()"))
+    assert(c_code.contains("fast_hash_free_bytes("))
+    assert(c_code.contains("napi_throw_error("))
+
+    let bun_code = generate_bun_ffi(spec)
+    assert(bun_code.contains("from \"bun:ffi\""))
+    assert(bun_code.contains("fast_hash_free_bytes("))
+    assert(bun_code.contains("fast_hash_last_trap_code()"))
+
+    let dts = generate_dts(spec)
+    assert(dts.contains("export function hashBytes(data: Buffer | Uint8Array): bigint;"))
+    assert(dts.contains("export function greet(name: string): string;"))
+
+    let cjs = generate_cjs_loader(spec)
+    assert(cjs.contains("@fast_hash/"))
+    assert(cjs.contains("linux-x64-gnu"))
+}
+
+test "validate_spec rejects duplicate symbols and reserved blood prefix" {
+    let dup = ApiSpec {
+        pkg_name: "x"
+        pkg_version: "0.1.0"
+        rt_prefix: "x"
+        target_mode: .Napi
+        functions: [
+            ExportFn {
+                blood_name: "a", js_name: "dup", c_name: "x_a", module_path: "m",
+                params: [], ret: .I32, fails_str: false, err_is_str: false, doc: "", line: 1
+            },
+            ExportFn {
+                blood_name: "b", js_name: "dup", c_name: "x_b", module_path: "m",
+                params: [], ret: .I32, fails_str: false, err_is_str: false, doc: "", line: 2
+            },
+        ]
+    }
+    assert(validate_spec(dup) is .Err(_))
+
+    let reserved = ApiSpec {
+        pkg_name: "blood"
+        pkg_version: "0.1.0"
+        rt_prefix: "blood"
+        target_mode: .Napi
+        functions: []
+    }
+    assert(validate_spec(reserved) is .Err(_))
+}

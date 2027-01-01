@@ -1,0 +1,62 @@
+// Pure npm multi-platform package manifest generator (napi-rs optionalDependencies pattern).
+// Zero I/O: filesystem writes live in compiler.blood (pack_npm_layout).
+
+pub struct PlatformTarget {
+    pub npm_suffix: str
+    pub os: str
+    pub cpu: str
+    pub ext: str
+}
+
+pub fn default_platforms() -> Vec<PlatformTarget> {
+    [
+        PlatformTarget { npm_suffix: "linux-x64-gnu", os: "linux", cpu: "x64", ext: "node" },
+        PlatformTarget { npm_suffix: "linux-arm64-gnu", os: "linux", cpu: "arm64", ext: "node" },
+        PlatformTarget { npm_suffix: "darwin-arm64", os: "darwin", cpu: "arm64", ext: "node" },
+        PlatformTarget { npm_suffix: "darwin-x64", os: "darwin", cpu: "x64", ext: "node" },
+        PlatformTarget { npm_suffix: "win32-x64-msvc", os: "win32", cpu: "x64", ext: "node" },
+    ]
+}
+
+pub fn generate_root_package_json(spec: ApiSpec) -> str {
+    let platforms = default_platforms()
+    let opt_deps: Vec<str> = []
+    for p in platforms {
+        opt_deps.push("    \"@${spec.pkg_name}/${p.npm_suffix}\": \"${spec.pkg_version}\"")
+    }
+    let out = ""
+    out.push("{\n")
+    out.push("  \"name\": \"${spec.pkg_name}\",\n")
+    out.push("  \"version\": \"${spec.pkg_version}\",\n")
+    out.push("  \"main\": \"index.js\",\n")
+    out.push("  \"module\": \"index.mjs\",\n")
+    out.push("  \"types\": \"index.d.ts\",\n")
+    out.push("  \"exports\": {\n")
+    out.push("    \".\": {\n")
+    out.push("      \"types\": \"./index.d.ts\",\n")
+    out.push("      \"import\": \"./index.mjs\",\n")
+    out.push("      \"require\": \"./index.js\"\n")
+    out.push("    },\n")
+    out.push("    \"./bun\": \"./bun.ts\"\n")
+    out.push("  },\n")
+    out.push("  \"files\": [\"index.js\", \"index.mjs\", \"index.d.ts\", \"bun.ts\"],\n")
+    out.push("  \"optionalDependencies\": {\n")
+    out.push(std.text.join(opt_deps, ",\n"))
+    out.push("\n  }\n")
+    out.push("}\n")
+    out
+}
+
+pub fn generate_platform_package_json(spec: ApiSpec, p: PlatformTarget) -> str {
+    let bin_name = "${spec.rt_prefix}.${p.npm_suffix}.${p.ext}"
+    let out = ""
+    out.push("{\n")
+    out.push("  \"name\": \"@${spec.pkg_name}/${p.npm_suffix}\",\n")
+    out.push("  \"version\": \"${spec.pkg_version}\",\n")
+    out.push("  \"os\": [\"${p.os}\"],\n")
+    out.push("  \"cpu\": [\"${p.cpu}\"],\n")
+    out.push("  \"main\": \"$bin_name\",\n")
+    out.push("  \"files\": [\"$bin_name\"]\n")
+    out.push("}\n")
+    out
+}

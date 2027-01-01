@@ -1,0 +1,105 @@
+test "sanitize_rt_prefix handles symbols, digits, and reserved blood" {
+    assert(sanitize_rt_prefix("fast-hash") == "fast_hash")
+    assert(sanitize_rt_prefix("My__Pkg!!") == "my_pkg")
+    assert(sanitize_rt_prefix("123abc") == "bn_123abc")
+    assert(sanitize_rt_prefix("blood") == "bn_blood")
+    assert(sanitize_rt_prefix("___") == "pkg")
+}
+
+test "snake_to_camel converts identifiers" {
+    assert(snake_to_camel("fast_hash_u64") == "fastHashU64")
+    assert(snake_to_camel("add") == "add")
+    assert(snake_to_camel("parse_utf8_text") == "parseUtf8Text")
+}
+
+test "parse_package_blood extracts metadata" {
+    let manifest = """
+Package {
+    name: "fast_hash"
+    version: "0.2.0"
+    entry: "src.lib"
+}
+"""
+    let cfg = parse_package_blood(manifest, .None)
+    assert(cfg is .Ok(_))
+    if (cfg is .Ok(c)) {
+        assert(c.name == "fast_hash")
+        assert(c.version == "0.2.0")
+        assert(c.rt_prefix == "fast_hash")
+    }
+}
+
+test "parser extracts all supported napi types" {
+    let sample = """
+/// Add two 32-bit integers.
+/// @napi
+pub fn add_i32(a: i32, b: i32) -> i32 { a + b }
+
+/// @napi
+pub fn hash_bytes(data: [u8]) -> u64 { 0 }
+
+/// @napi
+pub fn greet(name: str) -> str { name.clone() }
+
+/// @napi
+pub fn maybe_pos(x: i32) -> Option<i32> { .Some(x) }
+
+/// @napi
+pub fn checked_div(a: f64, b: f64) -> Result<f64, str> { .Ok(a / b) }
+"""
+    let res = parse_file("src/lib.blood", "src.lib", "fast_hash", sample)
+    assert(res is .Ok(_))
+    if (res is .Ok(fns)) {
+        assert(fns.len() == 5)
+        assert(fns[0].js_name == "addI32")
+        assert(fns[0].c_name == "fast_hash_add_i32")
+        assert(fns[1].params[0].is_slice)
+        assert(fns[2].ret == .Str)
+        assert(fns[3].ret == .Option(.I32))
+        assert(fns[4].ret == .Result(.F64))
+        assert(fns[4].err_is_str)
+    }
+}
+
+test "parser rejects unsupported types with file and line" {
+    let bad = """
+/// @napi
+pub fn bad_fn(x: Map<str, str>) -> i32 { 0 }
+"""
+    let res = parse_file("src/bad.blood", "src.bad", "bad", bad)
+    assert(res is .Err(_))
+    if (res is .Err(e)) {
+        assert(e.file == "src/bad.blood")
+        assert(e.line == 2)
+    }
+}
+
+test "parser supports @napi(name = ...) override and multiline signatures" {
+    let sample = """
+/// @napi(name = "customAdd")
+pub fn add_numbers(
+    a: i32,
+    b: i32
+) -> i32 {
+    a + b
+}
+"""
+    let res = parse_file("src/lib.blood", "src.lib", "pkg", sample)
+    assert(res is .Ok(_))
+    if (res is .Ok(fns)) {
+        assert(fns.len() == 1)
+        assert(fns[0].js_name == "customAdd")
+        assert(fns[0].params.len() == 2)
+    }
+}
+
+test "parser rejects dangling @napi and non-str Result error types" {
+    let dangling = "/// @napi\n"
+    assert(parse_file("src/d.blood", "src.d", "pkg", dangling) is .Err(_))
+
+    let bad_err = """
+/// @napi
+pub fn bad_res(x: i32) -> Result<i32, i32> { .Ok(x) }
+"""
+    assert(parse_file("src/r.blood", "src.r", "pkg", bad_err) is .Err(_))
+}

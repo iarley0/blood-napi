@@ -1,0 +1,7 @@
+Package {
+    name: "fast_hash"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["fast_hash_*"]
+    }
+}
