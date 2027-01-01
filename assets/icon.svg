@@ -1,4 +1,58 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#db2777"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">BN</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <!-- Matte obsidian background -->
+  <rect width="1024" height="1024" fill="#0F0F0F"/>
+
+  <!-- White Node-inspired hexagon + inward native-bridge prongs -->
+  <path
+    d="M 472 173
+       L 205 328
+       L 205 695
+       L 512 872
+       L 819 695
+       L 819 328
+       L 552 173
+       L 596 260
+       L 766 359
+       L 766 485
+       L 577 485
+       L 551 512
+       L 577 538
+       L 766 538
+       L 766 664
+       L 512 811
+       L 258 664
+       L 258 538
+       L 447 538
+       L 473 512
+       L 447 485
+       L 258 485
+       L 258 359
+       L 428 260
+       Z"
+    fill="#F0F0F0"
+  />
+
+  <!-- Crimson Blood droplet (upper half) -->
+  <path
+    d="M 512 152
+       C 482 222, 396 376, 359 456
+       L 457 456
+       L 512 511
+       L 567 456
+       L 665 456
+       C 628 376, 542 222, 512 152
+       Z"
+    fill="#E11B39"
+  />
+
+  <!-- Crimson Blood droplet (lower half) -->
+  <path
+    d="M 344 567
+       A 169.4 169.4 0 0 0 680 567
+       L 567 567
+       L 512 512
+       L 457 567
+       Z"
+    fill="#E11B39"
+  />
 </svg>
