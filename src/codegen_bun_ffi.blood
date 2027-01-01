@@ -15,7 +15,10 @@ pub fn generate_bun_ffi(spec: ApiSpec) -> str {
     out.push("const libPath = existsSync(join(__dir, libName)) ? join(__dir, libName) : join(__dir, \"dist\", libName);\n\n")
 
     out.push("const decoder = new TextDecoder();\n")
-    out.push("const encoder = new TextEncoder();\n\n")
+    out.push("const encoder = new TextEncoder();\n")
+    out.push("const I64_MIN = -(1n << 63n);\n")
+    out.push("const I64_MAX = (1n << 63n) - 1n;\n")
+    out.push("const U64_MAX = (1n << 64n) - 1n;\n\n")
 
     out.push("const lib = dlopen(libPath, {\n")
     out.push("  ${pfx}_thread_enter: { args: [], returns: FFIType.i32 },\n")
@@ -61,23 +64,37 @@ pub fn generate_bun_ffi(spec: ApiSpec) -> str {
 
     out.push("lib.symbols.${pfx}_thread_enter();\n\n")
 
-    out.push("function checkTrap(): void {\n")
+    out.push("function captureTrap(): Error | null {\n")
     out.push("  const code = lib.symbols.${pfx}_last_trap_code();\n")
     out.push("  if (code !== 0) {\n")
     out.push("    const msg = String(lib.symbols.${pfx}_last_trap_msg() || \"Blood runtime trap\");\n")
-    out.push("    throw new Error(`Blood trap ($${code}): $${msg}`);\n")
+    out.push("    return new Error(`Blood trap ($${code}): $${msg}`);\n")
     out.push("  }\n")
+    out.push("  return null;\n")
+    out.push("}\n\n")
+
+    out.push("function assertI64(value: bigint, name: string): void {\n")
+    out.push("  if (typeof value !== \"bigint\") throw new TypeError(`expected bigint for '$${name}'`);\n")
+    out.push("  if (value < I64_MIN || value > I64_MAX) throw new RangeError(`bigint out of i64 range for '$${name}'`);\n")
+    out.push("}\n\n")
+
+    out.push("function assertU64(value: bigint, name: string): void {\n")
+    out.push("  if (typeof value !== \"bigint\") throw new TypeError(`expected bigint for '$${name}'`);\n")
+    out.push("  if (value < 0n || value > U64_MAX) throw new RangeError(`bigint out of u64 range for '$${name}'`);\n")
     out.push("}\n\n")
 
     out.push("function takeBytes(handle: bigint): Uint8Array {\n")
     out.push("  if (handle === 0n) return new Uint8Array(0);\n")
+    out.push("  let trap: Error | null = null;\n")
     out.push("  try {\n")
     out.push("    const len = Number(lib.symbols.${pfx}_bytes_len(handle));\n")
-    out.push("    checkTrap();\n")
+    out.push("    trap = captureTrap();\n")
+    out.push("    if (trap) throw trap;\n")
     out.push("    const buf = new Uint8Array(len);\n")
     out.push("    if (len > 0) {\n")
     out.push("      lib.symbols.${pfx}_bytes_copy(handle, ptr(buf), BigInt(len));\n")
-    out.push("      checkTrap();\n")
+    out.push("      trap = captureTrap();\n")
+    out.push("      if (trap) throw trap;\n")
     out.push("    }\n")
     out.push("    return buf;\n")
     out.push("  } finally {\n")
@@ -110,6 +127,14 @@ fn generate_bun_fn(pfx: str, f: ExportFn) -> str {
     let call_args: Vec<str> = []
     for p in f.params {
         match (p.ty) {
+            .I64 => {
+                out.push("  assertI64(${p.name}, \"${p.name}\");\n")
+                call_args.push(p.name.clone())
+            }
+            .U64 => {
+                out.push("  assertU64(${p.name}, \"${p.name}\");\n")
+                call_args.push(p.name.clone())
+            }
             .Str => {
                 out.push("  const _b_${p.name} = encoder.encode(${p.name});\n")
                 call_args.push("_b_${p.name}.byteLength > 0 ? ptr(_b_${p.name}) : null")
@@ -138,7 +163,8 @@ fn generate_bun_fn(pfx: str, f: ExportFn) -> str {
     }
 
     out.push("  const _ret = lib.symbols.${f.c_name}(${std.text.join(call_args, ", ")});\n")
-    out.push("  if (lib.symbols.${pfx}_last_trap_code() !== 0) {\n")
+    out.push("  const _trap = captureTrap();\n")
+    out.push("  if (_trap) {\n")
     match (f.ret) {
         .Str | .Bytes => out.push("    if (BigInt(_ret) !== 0n) lib.symbols.${pfx}_free_bytes(BigInt(_ret));\n")
         .Option(sc) => {
@@ -154,7 +180,7 @@ fn generate_bun_fn(pfx: str, f: ExportFn) -> str {
         }
         _ => ()
     }
-    out.push("    checkTrap();\n")
+    out.push("    throw _trap;\n")
     out.push("  }\n")
 
     match (f.ret) {
@@ -163,7 +189,11 @@ fn generate_bun_fn(pfx: str, f: ExportFn) -> str {
         .Str => out.push("  return takeString(BigInt(_ret));\n")
         .Bytes => out.push("  return takeBytes(BigInt(_ret));\n")
         .Option(sc) => {
-            out.push("  if (_tag[0] === 0) return null;\n")
+            if (scalar_is_bytes_like(sc)) {
+                out.push("  if (_tag[0] === 0) { if (BigInt(_ret) !== 0n) lib.symbols.${pfx}_free_bytes(BigInt(_ret)); return null; }\n")
+            } else {
+                out.push("  if (_tag[0] === 0) return null;\n")
+            }
             match (sc) {
                 .Str => out.push("  return takeString(BigInt(_ret));\n")
                 .Bytes => out.push("  return takeBytes(BigInt(_ret));\n")
@@ -172,10 +202,20 @@ fn generate_bun_fn(pfx: str, f: ExportFn) -> str {
             }
         }
         .Result(sc) => {
-            out.push("  if (_tag[0] === 0) {\n")
-            out.push("    const msg = takeString(_err[0]);\n")
-            out.push("    throw new Error(msg || \"Blood function returned Err\");\n")
-            out.push("  }\n")
+            if (scalar_is_bytes_like(sc)) {
+                out.push("  if (_tag[0] === 0) {\n")
+                out.push("    if (BigInt(_ret) !== 0n) lib.symbols.${pfx}_free_bytes(BigInt(_ret));\n")
+                out.push("    const msg = takeString(_err[0]);\n")
+                out.push("    throw new Error(msg || \"Blood function returned Err\");\n")
+                out.push("  }\n")
+                out.push("  if (_err[0] !== 0n) lib.symbols.${pfx}_free_bytes(_err[0]);\n")
+            } else {
+                out.push("  if (_tag[0] === 0) {\n")
+                out.push("    const msg = takeString(_err[0]);\n")
+                out.push("    throw new Error(msg || \"Blood function returned Err\");\n")
+                out.push("  }\n")
+                out.push("  if (_err[0] !== 0n) lib.symbols.${pfx}_free_bytes(_err[0]);\n")
+            }
             match (sc) {
                 .Str => out.push("  return takeString(BigInt(_ret));\n")
                 .Bytes => out.push("  return takeBytes(BigInt(_ret));\n")

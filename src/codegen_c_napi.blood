@@ -253,6 +253,7 @@ fn generate_napi_wrapper(pfx: str, f: ExportFn) -> str {
             .Str => {
                 out.push("    size_t len_${p.name} = 0;\n")
                 out.push("    if (napi_get_value_string_utf8(env, args[$i], NULL, 0, &len_${p.name}) != napi_ok) { ${cleanup_stmts}napi_throw_type_error(env, NULL, \"expected string for '${p.name}'\"); return NULL; }\n")
+                out.push("    if (len_${p.name} >= SIZE_MAX) { ${cleanup_stmts}napi_throw_range_error(env, NULL, \"string exceeds SIZE_MAX for '${p.name}'\"); return NULL; }\n")
                 out.push("    char *str_${p.name} = (char *)malloc(len_${p.name} + 1);\n")
                 out.push("    if (!str_${p.name}) { ${cleanup_stmts}napi_throw_error(env, \"ENOMEM\", \"malloc failed\"); return NULL; }\n")
                 out.push("    if (napi_get_value_string_utf8(env, args[$i], str_${p.name}, len_${p.name} + 1, &len_${p.name}) != napi_ok) { free(str_${p.name}); ${cleanup_stmts}napi_throw_error(env, \"BLOOD_NAPI\", \"failed to read UTF-8 string '${p.name}'\"); return NULL; }\n")
@@ -323,19 +324,19 @@ fn generate_napi_wrapper(pfx: str, f: ExportFn) -> str {
     out.push("    }\n")
 
     match (f.ret) {
-        .I32 => out.push("    napi_value out; napi_create_int32(env, ret, &out); return out;\n")
-        .U32 => out.push("    napi_value out; napi_create_uint32(env, ret, &out); return out;\n")
-        .I64 => out.push("    napi_value out; napi_create_bigint_int64(env, ret, &out); return out;\n")
-        .U64 => out.push("    napi_value out; napi_create_bigint_uint64(env, ret, &out); return out;\n")
-        .F64 => out.push("    napi_value out; napi_create_double(env, ret, &out); return out;\n")
-        .Bool => out.push("    napi_value out; napi_get_boolean(env, ret, &out); return out;\n")
+        .I32 => out.push("    napi_value out; if (napi_create_int32(env, ret, &out) != napi_ok) return NULL; return out;\n")
+        .U32 => out.push("    napi_value out; if (napi_create_uint32(env, ret, &out) != napi_ok) return NULL; return out;\n")
+        .I64 => out.push("    napi_value out; if (napi_create_bigint_int64(env, ret, &out) != napi_ok) return NULL; return out;\n")
+        .U64 => out.push("    napi_value out; if (napi_create_bigint_uint64(env, ret, &out) != napi_ok) return NULL; return out;\n")
+        .F64 => out.push("    napi_value out; if (napi_create_double(env, ret, &out) != napi_ok) return NULL; return out;\n")
+        .Bool => out.push("    napi_value out; if (napi_get_boolean(env, ret, &out) != napi_ok) return NULL; return out;\n")
         .Str => out.push("    return take_blood_string(env, ret);\n")
         .Bytes => out.push("    return take_blood_buffer(env, ret);\n")
         .Option(sc) => {
             if (scalar_is_bytes_like(sc)) {
-                out.push("    if (out_tag == 0) { if (ret != 0) { ${pfx}_free_bytes(ret); } napi_value n; napi_get_null(env, &n); return n; }\n")
+                out.push("    if (out_tag == 0) { if (ret != 0) { ${pfx}_free_bytes(ret); } napi_value n; if (napi_get_null(env, &n) != napi_ok) return NULL; return n; }\n")
             } else {
-                out.push("    if (out_tag == 0) { napi_value n; napi_get_null(env, &n); return n; }\n")
+                out.push("    if (out_tag == 0) { napi_value n; if (napi_get_null(env, &n) != napi_ok) return NULL; return n; }\n")
             }
             out.push(emit_napi_return_scalar(sc, "ret"))
         }
@@ -357,12 +358,12 @@ fn generate_napi_wrapper(pfx: str, f: ExportFn) -> str {
 
 fn emit_napi_return_scalar(sc: ScalarType, expr: str) -> str {
     match (sc) {
-        .I32 => "    napi_value out; napi_create_int32(env, $expr, &out); return out;\n"
-        .U32 => "    napi_value out; napi_create_uint32(env, $expr, &out); return out;\n"
-        .I64 => "    napi_value out; napi_create_bigint_int64(env, $expr, &out); return out;\n"
-        .U64 => "    napi_value out; napi_create_bigint_uint64(env, $expr, &out); return out;\n"
-        .F64 => "    napi_value out; napi_create_double(env, $expr, &out); return out;\n"
-        .Bool => "    napi_value out; napi_get_boolean(env, $expr, &out); return out;\n"
+        .I32 => "    napi_value out; if (napi_create_int32(env, $expr, &out) != napi_ok) return NULL; return out;\n"
+        .U32 => "    napi_value out; if (napi_create_uint32(env, $expr, &out) != napi_ok) return NULL; return out;\n"
+        .I64 => "    napi_value out; if (napi_create_bigint_int64(env, $expr, &out) != napi_ok) return NULL; return out;\n"
+        .U64 => "    napi_value out; if (napi_create_bigint_uint64(env, $expr, &out) != napi_ok) return NULL; return out;\n"
+        .F64 => "    napi_value out; if (napi_create_double(env, $expr, &out) != napi_ok) return NULL; return out;\n"
+        .Bool => "    napi_value out; if (napi_get_boolean(env, $expr, &out) != napi_ok) return NULL; return out;\n"
         .Str => "    return take_blood_string(env, $expr);\n"
         .Bytes => "    return take_blood_buffer(env, $expr);\n"
     }

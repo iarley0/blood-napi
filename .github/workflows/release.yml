@@ -22,15 +22,21 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Blood toolchain
+        env:
+          BLOOD_VERSION: "0.0.30"
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" | sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
       - name: Build release CLI binary
         run: |
           mkdir -p dist
           blood build --release -o "dist/${{ matrix.artifact }}"
-          shasum -a 256 "dist/${{ matrix.artifact }}" > "dist/${{ matrix.artifact }}.sha256"
+          if command -v sha256sum >/dev/null; then
+            sha256sum "dist/${{ matrix.artifact }}" > "dist/${{ matrix.artifact }}.sha256"
+          else
+            shasum -a 256 "dist/${{ matrix.artifact }}" > "dist/${{ matrix.artifact }}.sha256"
+          fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

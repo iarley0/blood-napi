@@ -105,7 +105,7 @@ test "property: codegen emits rt-prefixed symbols consistently across Blood, C, 
     let bun_code = generate_bun_ffi(spec)
     assert(bun_code.contains("from \"bun:ffi\""))
     assert(bun_code.contains("fast_hash_free_bytes("))
-    assert(bun_code.contains("fast_hash_last_trap_code()"))
+    assert(bun_code.contains("captureTrap()"))
 
     let dts = generate_dts(spec)
     assert(dts.contains("export function hashBytes(data: Buffer | Uint8Array): bigint;"))

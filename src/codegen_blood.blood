@@ -189,11 +189,7 @@ fn generate_fn_wrapper(pfx: str, f: ExportFn) -> str {
             out.push("        }\n")
             out.push("        .Err(_e) => {\n")
             out.push("            out_tag = 0\n")
-            if (f.err_is_str) {
-                out.push("            out_err = ${pfx}_store_str(_e)\n")
-            } else {
-                out.push("            out_err = ${pfx}_store_str(\"error\")\n")
-            }
+            out.push("            out_err = ${pfx}_store_str(_e)\n")
             out.push("            ${scalar_zero(sc)}\n")
             out.push("        }\n")
             out.push("    }\n")

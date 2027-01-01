@@ -2,7 +2,7 @@
 
 pub fn usage_text() -> str {
     """
-blood-napi 0.1.0 — Native Node-API (.node) and bun:ffi bindings for Blood
+blood-napi 0.1.1 — Native Node-API (.node) and bun:ffi bindings for Blood
 
 USAGE:
   blood-napi init <name> [--target napi|bun-ffi|both]
@@ -25,7 +25,7 @@ pub fn run_cli(args: Vec<str>) -> u8 needs { BuildFs, BuildProc, std.sys.Stdio }
             0
         }
         "version" | "-v" | "--version" => {
-            std.sys.Stdio.write_out("blood-napi 0.1.0\n") catch { std.sys.IoError { .. } => return 1 }
+            std.sys.Stdio.write_out("blood-napi 0.1.1\n") catch { std.sys.IoError { .. } => return 1 }
             0
         }
         "init" => cmd_init(args)

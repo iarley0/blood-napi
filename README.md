@@ -80,6 +80,15 @@ Running `blood-napi pack` generates a root `package.json` with `optionalDependen
 
 Publish each platform package with its built `<pfx>.<platform>.node` binary, then publish the root package.
 
+## Compatibility
+
+| Component | Tested Version |
+| :--- | :--- |
+| Blood | `0.0.30` |
+| Node.js | `22+` (tested on `24.22.3`) |
+| Bun | `1.5.0` |
+| N-API | `v8` |
+
 ## Development
 
 ```bash
